@@ -23,6 +23,7 @@ from ML.experiment_matrix import (
     _configure_run,
     _merge_with_existing_summary,
     _write_summary,
+    GROUP_SWITCHES,
     build_experiment_matrix,
     environment_differences,
     environment_record,
@@ -350,6 +351,104 @@ class ComparisonProfileSelectionTests(unittest.TestCase):
         self.assertEqual(
             len({spec.experiment_id for spec in specs}), len(specs)
         )
+
+
+class ExplicitSpecsTests(unittest.TestCase):
+    """The executor must run the list it was handed, not rebuild its own.
+
+    run_experiment_matrix used to rebuild the matrix from feature_groups, so a
+    caller whose runs do not share one combination had its plan printed and
+    its run count checked while a different matrix ran. Phase 2's per-model
+    freeze hit exactly that: five classifiers, five combinations planned, and
+    all five executed on the single consensus combination. The run count was
+    25 either way, so the count assertion passed and the output said nothing.
+    """
+
+    WINNERS = {
+        "random_forest": ("aac", "prop", "flank", "len", "protid"),
+        "xgboost": ("prop", "len", "protglobal", "protlen"),
+        "mlp": ("prop", "len"),
+    }
+
+    def _planned(self):
+        planned = []
+        for model_type, groups in self.WINNERS.items():
+            planned.extend(build_experiment_matrix((model_type,), groups))
+        return planned
+
+    def _run(self, planned, **kwargs):
+        with TemporaryDirectory() as directory:
+            with patch(
+                "ML.experiment_matrix.run_training",
+                return_value={"artifact_directory": "mock-artifact"},
+            ) as mocked:
+                with redirect_stdout(io.StringIO()):
+                    rows = run_experiment_matrix(
+                        directory, base_config=CFG(), specs=planned, **kwargs
+                    )
+        return rows, mocked
+
+    def test_each_run_keeps_the_combination_it_was_planned_with(self):
+        planned = self._planned()
+
+        rows, mocked = self._run(planned)
+
+        self.assertEqual(mocked.call_count, len(planned))
+        executed = {
+            (configured.MODEL_TYPE, configured.FEATURE_SET): configured
+            for (configured,), _ in (call for call in mocked.call_args_list)
+        }
+        for model_type, groups in self.WINNERS.items():
+            with self.subTest(model=model_type):
+                configured = executed[(model_type, "proposed")]
+                switched_on = {
+                    group
+                    for group, flag in GROUP_SWITCHES.items()
+                    if getattr(configured, flag, False)
+                }
+                self.assertEqual(switched_on, set(canonical(groups)))
+
+    def test_the_summary_records_one_row_per_planned_spec(self):
+        planned = self._planned()
+
+        rows, _ = self._run(planned)
+
+        self.assertEqual(
+            [row["experiment_id"] for row in rows],
+            [spec.experiment_id for spec in planned],
+        )
+
+    def test_a_restriction_alongside_specs_is_refused_not_ignored(self):
+        planned = self._planned()
+        for kwargs in (
+            {"model_types": MODEL_TYPES},
+            {"feature_groups": ("prop", "len")},
+            {"feature_combinations": [("prop", "len")]},
+            {"include_comparisons": False},
+            {"include_contrasts": True},
+            {"comparison_feature_sets": ("perbandingan_1",)},
+        ):
+            with self.subTest(**kwargs):
+                with self.assertRaises(ValueError) as caught:
+                    self._run(planned, **kwargs)
+                self.assertIn(next(iter(kwargs)), str(caught.exception))
+
+    def test_an_empty_spec_list_is_refused(self):
+        with self.assertRaises(ValueError):
+            self._run([])
+
+    def test_a_repeated_experiment_id_is_refused(self):
+        """The summary CSV is keyed by id, so a duplicate would overwrite."""
+        planned = build_experiment_matrix(("mlp",), ("prop", "len"))
+
+        with self.assertRaises(ValueError) as caught:
+            self._run(list(planned) + list(planned))
+
+        self.assertIn("experiment ids", str(caught.exception))
+
+    def test_something_other_than_a_spec_is_refused(self):
+        with self.assertRaises(TypeError):
+            self._run([{"model_type": "mlp"}])
 
 
 if __name__ == "__main__":

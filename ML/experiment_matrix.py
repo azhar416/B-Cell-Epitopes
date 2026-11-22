@@ -575,6 +575,7 @@ def run_experiment_matrix(
     contrast_groups: Iterable[str] | None = None,
     comparison_feature_sets: Iterable[str] | None = None,
     include_proposed: bool | None = None,
+    specs: Iterable[ExperimentSpec] | None = None,
     tuning_metric: str | None = None,
     resume: bool = False,
 ) -> list[dict[str, Any]]:
@@ -583,6 +584,14 @@ def run_experiment_matrix(
     Pass training_mode="same_dataset" for phase 1 (model/feature selection on
     B-cell only, SARS never touched). Once the configuration is frozen, rerun
     the chosen specs with training_mode="external_sars" for phase 2.
+
+    Pass specs to run an explicit list of runs instead of having the matrix
+    rebuilt here. That is what a caller needs when the runs do not share one
+    combination -- a per-classifier frozen configuration, for instance -- and
+    it also means a caller can print and check the very list that will run.
+    Every other restriction argument is refused alongside it, because a plan
+    that is built once and then quietly rebuilt differently is precisely the
+    fault this parameter exists to remove.
     """
     # CFG.HYPERPARAMETER_TUNING_METRIC is the single source of truth; the
     # matrix no longer silently overrides it.
@@ -596,16 +605,58 @@ def run_experiment_matrix(
         if output_root is not None
         else PROJECT_ROOT / "ML" / "artifacts" / "experiment_matrix"
     )
-    specs = build_experiment_matrix(
-        model_types,
-        feature_groups,
-        feature_combinations=feature_combinations,
-        include_comparisons=include_comparisons,
-        include_contrasts=include_contrasts,
-        contrast_groups=contrast_groups,
-        comparison_feature_sets=comparison_feature_sets,
-        include_proposed=include_proposed,
-    )
+    if specs is None:
+        specs = build_experiment_matrix(
+            model_types,
+            feature_groups,
+            feature_combinations=feature_combinations,
+            include_comparisons=include_comparisons,
+            include_contrasts=include_contrasts,
+            contrast_groups=contrast_groups,
+            comparison_feature_sets=comparison_feature_sets,
+            include_proposed=include_proposed,
+        )
+    else:
+        conflicting = sorted(
+            name
+            for name, value in (
+                ("model_types", model_types),
+                ("feature_groups", feature_groups),
+                ("feature_combinations", feature_combinations),
+                ("include_contrasts", include_contrasts),
+                ("contrast_groups", contrast_groups),
+                ("comparison_feature_sets", comparison_feature_sets),
+                ("include_proposed", include_proposed),
+                ("include_comparisons", None if include_comparisons else False),
+            )
+            if value is not None
+        )
+        if conflicting:
+            raise ValueError(
+                f"specs was given together with {conflicting}, which would "
+                "describe a different matrix. Pass specs alone, or drop it and "
+                "let the matrix be built from the restrictions."
+            )
+        specs = list(specs)
+        if not specs:
+            raise ValueError("specs is empty, so there is nothing to run.")
+        wrong_type = [spec for spec in specs if not isinstance(spec, ExperimentSpec)]
+        if wrong_type:
+            raise TypeError(
+                "specs must hold ExperimentSpec instances; got "
+                f"{sorted({type(spec).__name__ for spec in wrong_type})}."
+            )
+        # The summary CSV is keyed by experiment id, so two specs sharing one id
+        # would overwrite each other and the run count would still look right.
+        seen: dict[str, int] = {}
+        for spec in specs:
+            seen[spec.experiment_id] = seen.get(spec.experiment_id, 0) + 1
+        repeated = sorted(name for name, count in seen.items() if count > 1)
+        if repeated:
+            raise ValueError(
+                f"specs repeats the experiment ids {repeated}. Each run needs "
+                "its own id or its results overwrite another run's."
+            )
     _preflight(base_config, specs)
     # Warn rather than refuse: a deliberate robustness run in another
     # environment is legitimate. The hard gate sits where it matters, in
