@@ -18,8 +18,8 @@ from sklearn.metrics import (
 from torch.utils.data import DataLoader, Subset, TensorDataset
 from tqdm.auto import tqdm
 
-from TF.CFG import CFG
-from TF.dataset import (
+from Deprecated.TF.CFG import CFG
+from Deprecated.TF.dataset import (
     DIPEPTIDE_COLUMNS,
     DESCRIPTOR_COLUMNS,
     grouped_split_indices,
@@ -28,14 +28,14 @@ from TF.dataset import (
     scale_descriptor_features,
     stratified_split_indices,
 )
-from TF.model import (
+from Deprecated.TF.model import (
     ESM2ForClassification,
     ProtBertForClassification,
     ProtT5ForClassification,
     load_protein_encoder,
     pool_protein_embeddings,
 )
-from TF.oversampling import smote_resample
+from Deprecated.TF.oversampling import smote_resample
 
 
 CLASSIFIER_TYPES = {
