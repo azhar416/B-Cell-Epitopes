@@ -57,6 +57,8 @@ MODEL_LABELS = {
     "extra_trees": "ET",
     "xgboost": "XGBOOST",
     "mlp": "MLP",
+    "knn": "KNN",
+    "hist_gradient_boosting": "HGB",
 }
 
 #: Feature sets in the order the manuscript lists them.

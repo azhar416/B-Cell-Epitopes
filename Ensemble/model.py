@@ -19,18 +19,25 @@ import copy
 from dataclasses import fields, replace
 
 import numpy as np
-from sklearn.ensemble import ExtraTreesClassifier, RandomForestClassifier
+from sklearn.ensemble import (
+    ExtraTreesClassifier,
+    HistGradientBoostingClassifier,
+    RandomForestClassifier,
+)
 from sklearn.linear_model import LogisticRegression
+from sklearn.neighbors import KNeighborsClassifier
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from Ensemble.CFG import CFG, MODEL_TYPES
+from Ensemble.CFG import CFG, MODEL_TYPES, MODELS_WITHOUT_CLASS_WEIGHT
 
 #: Models fitted on distances or gradients, which need the columns on a common
 #: scale. Peptide length is a small integer and a composition fraction lives in
-#: [0, 1]; without scaling the former dominates both of these.
-SCALED_MODELS = ("logistic_regression", "mlp")
+#: [0, 1]; without scaling the former dominates both of these. For k-nearest
+#: neighbours it decides the result outright: unscaled, the distance between
+#: two peptides is almost entirely the difference in their lengths.
+SCALED_MODELS = ("logistic_regression", "mlp", "knn")
 
 
 def apply_overrides(config: CFG, override: dict[str, object] | None) -> CFG:
@@ -135,17 +142,34 @@ def build_model(config: CFG, fit_labels=None) -> Pipeline:
             random_state=config.RANDOM_STATE,
         )
     elif model_type == "mlp":
-        # The MLP has no class_weight parameter, so a run that corrects the
-        # imbalance by weighting corrects nothing for this model. That is a
-        # real asymmetry in the comparison and is stated rather than hidden:
-        # with CLASS_WEIGHT set and SMOTE off, the MLP alone faces the raw
-        # imbalance.
+        # No class_weight parameter: see MODELS_WITHOUT_CLASS_WEIGHT in CFG for
+        # what that means for a run corrected by weighting rather than by SMOTE.
         classifier = MLPClassifier(
             hidden_layer_sizes=tuple(config.MLP_HIDDEN_LAYER_SIZES),
             alpha=config.MLP_ALPHA,
             learning_rate_init=config.MLP_LEARNING_RATE_INIT,
             max_iter=config.MLP_MAX_ITER,
             early_stopping=config.MLP_EARLY_STOPPING,
+            random_state=config.RANDOM_STATE,
+        )
+    elif model_type == "knn":
+        # No class_weight and no random_state: the fit is deterministic given
+        # the rows, and the imbalance correction has to come from SMOTE. See
+        # MODELS_WITHOUT_CLASS_WEIGHT in CFG.
+        classifier = KNeighborsClassifier(
+            n_neighbors=config.KNN_NEIGHBORS,
+            weights=config.KNN_WEIGHTS,
+            p=config.KNN_P,
+            n_jobs=-1,
+        )
+    elif model_type == "hist_gradient_boosting":
+        classifier = HistGradientBoostingClassifier(
+            max_iter=config.HGB_ITERATIONS,
+            learning_rate=config.HGB_LEARNING_RATE,
+            max_leaf_nodes=config.HGB_MAX_LEAF_NODES,
+            min_samples_leaf=config.HGB_MIN_SAMPLES_LEAF,
+            l2_regularization=config.HGB_L2_REGULARIZATION,
+            class_weight=config.CLASS_WEIGHT,
             random_state=config.RANDOM_STATE,
         )
     else:  # xgboost
@@ -174,9 +198,10 @@ def build_model(config: CFG, fit_labels=None) -> Pipeline:
 def model_weights(fitted: Pipeline, columns) -> np.ndarray | None:
     """Per-column importance, or None when the model exposes none.
 
-    Trees give `feature_importances_`; logistic regression gives one
-    coefficient per column, whose absolute value is used. The MLP exposes
-    neither in a form that means per-column importance, so it returns None
+    Random forests, extra trees and XGBoost give `feature_importances_`;
+    logistic regression gives one coefficient per column, whose absolute value
+    is used. The MLP, k-nearest neighbours and histogram boosting expose
+    neither in a form that means per-column importance, so they return None
     rather than something that would be read as one.
     """
     classifier = fitted.named_steps["classifier"]

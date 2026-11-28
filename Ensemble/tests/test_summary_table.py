@@ -339,11 +339,13 @@ class CollectionTests(TableTests):
 
     def test_missing_pairs_are_named(self):
         described = describe_runs(find_runs(self._directory.name))
-        gaps = missing_runs(
-            described, MODEL_TYPES, ("perbandingan_1", "perbandingan_2")
-        )
-        # Ten pairs in all; three of them were run.
-        self.assertEqual(len(gaps), 10 - 3)
+        sets = ("perbandingan_1", "perbandingan_2")
+        gaps = missing_runs(described, MODEL_TYPES, sets)
+        # Every (set, classifier) pair, less the three the plan actually ran.
+        # Derived rather than hardcoded, so adding a classifier to MODEL_TYPES
+        # does not fail this test instead of the thing it is meant to check.
+        ran = len([entry for entry in self.PLAN if entry[0] in sets])
+        self.assertEqual(len(gaps), len(sets) * len(MODEL_TYPES) - ran)
 
 
 if __name__ == "__main__":

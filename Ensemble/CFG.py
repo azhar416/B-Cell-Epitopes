@@ -42,6 +42,14 @@ CANONICAL_ENVIRONMENT = {
     "xgboost_version": "3.4.1",
 }
 
+#: Estimators that take no `class_weight`. A run with CLASS_WEIGHT set and
+#: SMOTE off leaves these two facing the raw imbalance while the other five are
+#: corrected, which makes that configuration an unfair comparison rather than a
+#: wrong one. The study uses SMOTE, which corrects every model identically, so
+#: the asymmetry never arises -- but it is named here rather than buried in a
+#: comment so that it cannot be rediscovered the hard way.
+MODELS_WITHOUT_CLASS_WEIGHT = ("mlp", "knn")
+
 #: Every feature group the proposed arm can switch on, with its column count on
 #: this data. The order is canonical: it fixes the column order of every
 #: combination, and therefore every run identifier built from one.
@@ -107,6 +115,8 @@ MODEL_TYPES = (
     "extra_trees",
     "xgboost",
     "mlp",
+    "knn",
+    "hist_gradient_boosting",
 )
 
 DATASET_NAMES = ("bcell", "sars")
@@ -164,6 +174,27 @@ def _tuning_candidates() -> dict[str, list[dict[str, object]]]:
             {"MLP_LEARNING_RATE_INIT": 0.0003},
             {"MLP_LEARNING_RATE_INIT": 0.003},
         ],
+        # k is the whole model here. The neighbourhood has to be large enough
+        # that a synthetic SMOTE point does not define its own class, which is
+        # why the candidates reach 51 rather than stopping at the textbook 5.
+        "knn": [
+            {"KNN_NEIGHBORS": 5},
+            {"KNN_NEIGHBORS": 31},
+            {"KNN_NEIGHBORS": 51},
+            {"KNN_WEIGHTS": "distance"},
+            {"KNN_NEIGHBORS": 31, "KNN_WEIGHTS": "distance"},
+            {"KNN_P": 1},
+            {"KNN_NEIGHBORS": 31, "KNN_P": 1},
+        ],
+        "hist_gradient_boosting": [
+            {"HGB_MAX_LEAF_NODES": 15},
+            {"HGB_MAX_LEAF_NODES": 63},
+            {"HGB_LEARNING_RATE": 0.03},
+            {"HGB_LEARNING_RATE": 0.2},
+            {"HGB_MIN_SAMPLES_LEAF": 50},
+            {"HGB_L2_REGULARIZATION": 1.0},
+            {"HGB_LEARNING_RATE": 0.03, "HGB_ITERATIONS": 600},
+        ],
     }
 
 
@@ -218,6 +249,17 @@ class CFG:
     MLP_LEARNING_RATE_INIT: float = 0.001
     MLP_MAX_ITER: int = 500
     MLP_EARLY_STOPPING: bool = True
+    #: k is deliberately larger than the textbook 5. SMOTE adds synthetic
+    #: minority points by interpolating between neighbours, so a small
+    #: neighbourhood can be made almost entirely of synthetic rows.
+    KNN_NEIGHBORS: int = 15
+    KNN_WEIGHTS: str = "uniform"
+    KNN_P: int = 2
+    HGB_ITERATIONS: int = 300
+    HGB_LEARNING_RATE: float = 0.1
+    HGB_MAX_LEAF_NODES: int = 31
+    HGB_MIN_SAMPLES_LEAF: int = 20
+    HGB_L2_REGULARIZATION: float = 0.0
 
     TUNING_CANDIDATES: dict[str, list[dict[str, object]]] = field(
         default_factory=_tuning_candidates
@@ -266,6 +308,12 @@ class CFG:
             raise ValueError(
                 "CLASS_WEIGHT must be 'balanced', 'balanced_subsample', or None."
             )
+        if self.KNN_NEIGHBORS < 1:
+            raise ValueError("KNN_NEIGHBORS must be positive.")
+        if self.KNN_WEIGHTS not in {"uniform", "distance"}:
+            raise ValueError("KNN_WEIGHTS must be 'uniform' or 'distance'.")
+        if self.KNN_P not in {1, 2}:
+            raise ValueError("KNN_P must be 1 (Manhattan) or 2 (Euclidean).")
         if self.CLASS_WEIGHT == "balanced_subsample" and self.MODEL_TYPE.lower() not in {
             "random_forest",
             "extra_trees",
