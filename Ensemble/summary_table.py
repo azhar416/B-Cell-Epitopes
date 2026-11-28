@@ -333,7 +333,15 @@ def external_table(
     metrics=None,
     strict: bool = True,
 ) -> pd.DataFrame:
-    """The external table: one row per run that has an external leg."""
+    """The external table: one row per run that has an external leg.
+
+    Cells are single values, not `mean +/- SD`. The internal table averages
+    five held-out folds because five disjoint held-out sets exist; the external
+    set is one set of 467 peptides scored once by one model trained on every
+    development row. The spread that belongs with that number is the
+    Hanley-McNeil standard error, which the table carries in its
+    `standard_error` attribute rather than in the cells.
+    """
     present = runs.loc[runs["has_external"]].copy()
     if present.empty:
         raise ValueError("none of these runs has an external leg.")
@@ -362,46 +370,77 @@ def external_table(
         rows.append(row)
     frame = pd.DataFrame(rows)
     frame.attrs["standard_error"] = float(present["external_se_roc_auc"].mean())
+    frame.attrs["cells"] = "one model on all development rows, scored once"
     return frame
 
 
 def select_best_per_feature_set(
     runs: pd.DataFrame,
     metric: str = "roc_auc",
+    by=("feature_set",),
 ) -> pd.DataFrame:
-    """The classifier each feature set would be reported with.
+    """The classifier each feature set is reported with: the highest mean.
 
-    Applies the same one-standard-error rule the hyperparameter search uses,
-    across classifiers this time: the highest mean, then -- among those within
-    one standard error of it -- the one with fewer columns, and failing that
-    the earlier classifier in the canonical order. Reporting the maximum
-    instead would be reporting a maximum over five noisy numbers.
+    The same rule `Ensemble.train.select_highest_mean` applies to
+    hyperparameters, applied across classifiers here. An exact tie on the mean
+    goes to the run with fewer columns, and failing that to the earlier
+    classifier in the canonical order.
+
+    This is a maximum over the fold-means inside each group, each carrying a
+    standard error around 0.01-0.05 on this data, so the selected value sits
+    above the true value of whichever run won. What keeps that from distorting
+    a comparison is that every group pays an identical-sized maximum -- which
+    is exactly why `by` matters.
+
+    `by` is the grouping the maximum is taken within, and it decides how large
+    the search being reported is:
+
+    * `("feature_set",)` -- the default, and the right choice for the four
+      comparison notebooks: five classifiers per feature set, so every feature
+      set pays a maximum over five.
+    * `("feature_set", "groups")` -- the right choice for the proposed arm's
+      combination sweep, where one `feature_set` value covers every
+      combination. Grouping by feature set alone there would take a maximum
+      over every combination times every classifier at once, a far larger
+      search quoted as though it were the same one.
+
+    The one-standard-error arithmetic is still computed and returned --
+    `one_se_cutoff`, `tied_within_one_se`, `one_se_would_have_chosen` --
+    because it costs nothing here and lets Methods state what parsimony would
+    have selected instead.
     """
+    by = tuple(by)
+    missing = [column for column in by if column not in runs.columns]
+    if missing:
+        raise ValueError(f"cannot group by {missing}; runs carry {list(runs.columns)}")
     chosen = []
-    for feature_set, group in runs.groupby("feature_set", sort=False):
+    for key, group in runs.groupby(list(by), sort=False):
         means = group[f"internal_mean_{metric}"]
-        best_index = means.idxmax()
-        best = runs.loc[best_index]
-        # SE of the best run's own folds, recovered from its stored std.
-        best_se = float(best[f"internal_std_{metric}"]) / np.sqrt(5)
-        cutoff = float(best[f"internal_mean_{metric}"]) - best_se
+        ranked = group.assign(_mean=means).sort_values(
+            ["_mean", "columns", "model_rank"], ascending=[False, True, True]
+        )
+        pick = ranked.iloc[0]
+        # SE of the selected run's own folds, recovered from its stored std.
+        pick_se = float(pick[f"internal_std_{metric}"]) / np.sqrt(5)
+        cutoff = float(pick[f"internal_mean_{metric}"]) - pick_se
         tied = group.loc[means >= cutoff]
-        pick = tied.sort_values(
+        parsimonious = tied.sort_values(
             ["columns", "model_rank"], ascending=[True, True]
         ).iloc[0]
+        entry = dict(zip(by, key if isinstance(key, tuple) else (key,)))
         chosen.append(
             {
-                "feature_set": feature_set,
+                **entry,
                 "feature_set_label": pick["feature_set_label"],
                 "model_type": pick["model_type"],
                 "run_id": pick["run_id"],
                 "columns": pick["columns"],
                 f"mean_{metric}": pick[f"internal_mean_{metric}"],
-                "best_mean": best[f"internal_mean_{metric}"],
-                "best_model": best["model_type"],
+                "classifiers_compared": int(len(group)),
                 "one_se_cutoff": cutoff,
                 "tied_within_one_se": int(len(tied)),
-                "chose_the_maximum": bool(pick["run_id"] == best["run_id"]),
+                "one_se_would_have_chosen": parsimonious["model_type"],
+                "one_se_agrees": bool(parsimonious["run_id"] == pick["run_id"]),
             }
         )
     return pd.DataFrame(chosen)

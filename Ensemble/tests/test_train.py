@@ -21,7 +21,7 @@ from Ensemble.CFG import CFG
 from Ensemble.dataset import fold_signature, make_folds
 from Ensemble.evaluation import calculate_metrics
 from Ensemble.model import resolve_scale_pos_weight
-from Ensemble.preprocess import build_features
+from Ensemble.preprocess import build_features, features_for
 from Ensemble.tests._fixtures import disjoint_pair, synthetic_frame
 from Ensemble.train import (
     fit_full,
@@ -30,6 +30,7 @@ from Ensemble.train import (
     run_both,
     run_external,
     run_internal,
+    select_highest_mean,
     select_one_standard_error,
     summarise_run,
 )
@@ -103,6 +104,71 @@ class OneStandardErrorRuleTests(unittest.TestCase):
     def test_a_candidate_with_no_scores_is_refused(self):
         with self.assertRaises(ValueError):
             select_one_standard_error([self.candidate("a", [], 0)])
+
+
+class HighestMeanRuleTests(unittest.TestCase):
+    """The rule the study uses for hyperparameters: take the highest mean."""
+
+    @staticmethod
+    def candidate(name, scores, complexity):
+        return {"name": name, "scores": scores, "complexity": complexity}
+
+    def test_the_highest_mean_wins_even_inside_one_standard_error(self):
+        """The one case where this rule and the 1-SE rule disagree."""
+        candidates = [
+            self.candidate("defaults", [0.60, 0.61, 0.59, 0.60, 0.60], 0),
+            self.candidate("fancier", [0.62, 0.58, 0.64, 0.56, 0.63], 1),
+        ]
+        self.assertEqual(select_highest_mean(candidates)["chosen"]["name"], "fancier")
+        self.assertEqual(
+            select_one_standard_error(candidates)["chosen"]["name"], "defaults"
+        )
+
+    def test_an_exact_tie_on_the_mean_goes_to_the_simpler_candidate(self):
+        result = select_highest_mean([
+            self.candidate("defaults", [0.60, 0.62, 0.58, 0.60, 0.60], 0),
+            self.candidate("fancier", [0.61, 0.61, 0.59, 0.59, 0.60], 1),
+        ])
+        self.assertEqual(result["chosen"]["name"], "defaults")
+
+    def test_the_chosen_candidate_is_also_reported_as_the_best_mean(self):
+        result = select_highest_mean([
+            self.candidate("a", [0.50, 0.50, 0.50], 0),
+            self.candidate("b", [0.70, 0.70, 0.70], 1),
+        ])
+        self.assertEqual(result["chosen"]["name"], "b")
+        self.assertEqual(result["best_mean"]["name"], "b")
+
+    def test_the_one_se_alternative_is_recorded_alongside(self):
+        result = select_highest_mean([
+            self.candidate("defaults", [0.60, 0.61, 0.59, 0.60, 0.60], 0),
+            self.candidate("fancier", [0.62, 0.58, 0.64, 0.56, 0.63], 1),
+        ])
+        self.assertEqual(result["chosen"]["name"], "fancier")
+        self.assertEqual(result["one_se_would_have_chosen"], "defaults")
+
+    def test_the_cutoff_is_measured_from_the_chosen_candidate(self):
+        result = select_highest_mean([
+            self.candidate("a", [0.50, 0.60, 0.70], 0),
+            self.candidate("b", [0.80, 0.80, 0.80], 1),
+        ])
+        self.assertAlmostEqual(result["cutoff"], 0.80, places=12)
+
+    def test_every_candidate_is_reported_not_only_the_winner(self):
+        result = select_highest_mean([
+            self.candidate("a", [0.5, 0.5], 0),
+            self.candidate("b", [0.6, 0.6], 1),
+            self.candidate("c", [0.4, 0.4], 2),
+        ])
+        self.assertEqual(len(result["comparison"]), 3)
+
+    def test_an_empty_candidate_list_is_refused(self):
+        with self.assertRaises(ValueError):
+            select_highest_mean([])
+
+    def test_a_candidate_with_no_scores_is_refused(self):
+        with self.assertRaises(ValueError):
+            select_highest_mean([self.candidate("a", [], 0)])
 
 
 class OutOfFoldTests(unittest.TestCase):
@@ -330,7 +396,7 @@ class RunTests(unittest.TestCase):
             record = self._internal(directory)
         self.assertEqual(len(record["selection"]["comparison"]), 1)
 
-    def test_tuning_on_scores_every_candidate_and_selects_within_one_se(self):
+    def test_tuning_on_scores_every_candidate_and_takes_the_highest_mean(self):
         record = run_internal(
             quick_config(),
             self.development,
@@ -340,10 +406,49 @@ class RunTests(unittest.TestCase):
         )
         selection = record["selection"]
         self.assertEqual(len(selection["comparison"]), 8)
-        self.assertGreaterEqual(
-            selection["chosen_mean"], selection["one_se_cutoff"]
+        highest = max(record["mean"] for record in selection["comparison"])
+        self.assertAlmostEqual(selection["chosen_mean"], highest, places=12)
+        self.assertEqual(selection["chosen"], selection["best_mean_candidate"])
+
+    def test_the_report_also_records_what_parsimony_would_have_chosen(self):
+        """Methods can then state both without a second run."""
+        record = run_internal(
+            quick_config(),
+            self.development,
+            folds=self.folds,
+            tune_hyperparameters=True,
+            verbose=False,
         )
-        self.assertIn(selection["chosen"], selection["tied_within_one_se"])
+        selection = record["selection"]
+        self.assertIn(
+            selection["one_se_would_have_chosen"],
+            [entry["name"] for entry in selection["comparison"]],
+        )
+        self.assertIn(
+            selection["one_se_would_have_chosen"], selection["tied_within_one_se"]
+        )
+
+    def test_the_external_leg_scores_the_external_set_exactly_once(self):
+        """No mean, no SD: one model on all rows, one prediction."""
+        with TemporaryDirectory() as directory:
+            both = run_both(
+                quick_config(),
+                self.development,
+                self.external,
+                folds=self.folds,
+                tune_hyperparameters=False,
+                output_dir=Path(directory),
+                verbose=False,
+            )
+        external = both["external"]
+        self.assertNotIn("fold_summary", external)
+        self.assertNotIn("fold_metrics", external)
+        for key in ("roc_auc", "recall", "mcc"):
+            with self.subTest(metric=key):
+                self.assertIsInstance(external["metrics"][key], float)
+        self.assertEqual(
+            external["probabilities"].size, len(self.external)
+        )
 
     def test_the_external_leg_records_its_own_resolution(self):
         with TemporaryDirectory() as directory:

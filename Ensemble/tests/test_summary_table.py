@@ -100,6 +100,24 @@ class TableTests(unittest.TestCase):
         self.assertIn("Delta", table.columns)
         self.assertTrue(table["Delta"].str.match(r"[+-]").all())
 
+    def test_external_cells_are_single_values_not_mean_plus_minus_sd(self):
+        """The external set has no folds, so a spread there would be invented."""
+        table = external_table(self.runs)
+        self.assertFalse(table["ROC AUC"].str.contains(r"\+/-").any())
+        self.assertTrue(table["ROC AUC"].str.fullmatch(r"\d\.\d{4}").all())
+        self.assertEqual(
+            table.attrs["cells"],
+            "one model on all development rows, scored once",
+        )
+
+    def test_the_internal_table_is_the_only_one_carrying_a_spread(self):
+        self.assertTrue(internal_table(self.runs)["ROC AUC"].str.contains(
+            r"\+/-"
+        ).all())
+        self.assertFalse(external_table(self.runs)["ROC AUC"].str.contains(
+            r"\+/-"
+        ).any())
+
     def test_the_external_table_records_the_sets_standard_error(self):
         table = external_table(self.runs)
         self.assertGreater(table.attrs["standard_error"], 0.0)
@@ -236,20 +254,56 @@ class MixedCorrectionTests(unittest.TestCase):
 
 
 class SelectionAcrossModelsTests(TableTests):
+    """The classifier each feature set is reported with: the highest mean."""
+
     def test_one_row_per_feature_set(self):
         selection = select_best_per_feature_set(self.runs)
         self.assertEqual(len(selection), self.runs["feature_set"].nunique())
 
-    def test_every_pick_is_within_one_standard_error_of_the_best(self):
-        selection = select_best_per_feature_set(self.runs)
-        self.assertTrue(
-            bool((selection["mean_roc_auc"] >= selection["one_se_cutoff"]).all())
-        )
+    def test_every_pick_is_the_highest_mean_in_its_feature_set(self):
+        selection = select_best_per_feature_set(self.runs).set_index("feature_set")
+        for feature_set, group in self.runs.groupby("feature_set"):
+            with self.subTest(feature_set=feature_set):
+                self.assertAlmostEqual(
+                    selection.loc[feature_set, "mean_roc_auc"],
+                    group["internal_mean_roc_auc"].max(),
+                    places=12,
+                )
 
-    def test_the_rule_records_when_it_did_not_take_the_maximum(self):
+    def test_the_pick_names_the_run_that_holds_that_mean(self):
         selection = select_best_per_feature_set(self.runs)
-        self.assertIn("chose_the_maximum", selection.columns)
+        for row in selection.itertuples():
+            match = self.runs.loc[self.runs["run_id"] == row.run_id]
+            with self.subTest(run_id=row.run_id):
+                self.assertEqual(len(match), 1)
+                self.assertEqual(match.iloc[0]["model_type"], row.model_type)
+
+    def test_a_feature_set_with_two_classifiers_records_both_as_compared(self):
+        selection = select_best_per_feature_set(self.runs).set_index("feature_set")
+        self.assertEqual(selection.loc["perbandingan_2", "classifiers_compared"], 2)
+        self.assertEqual(selection.loc["perbandingan_1", "classifiers_compared"], 1)
+
+    def test_what_parsimony_would_have_chosen_is_recorded_alongside(self):
+        selection = select_best_per_feature_set(self.runs)
+        self.assertIn("one_se_would_have_chosen", selection.columns)
+        self.assertIn("one_se_agrees", selection.columns)
         self.assertIn("tied_within_one_se", selection.columns)
+        for row in selection.itertuples():
+            with self.subTest(feature_set=row.feature_set):
+                self.assertEqual(
+                    row.one_se_agrees, row.one_se_would_have_chosen == row.model_type
+                )
+
+    def test_the_one_se_alternative_is_a_classifier_that_was_run(self):
+        selection = select_best_per_feature_set(self.runs)
+        for row in selection.itertuples():
+            available = set(
+                self.runs.loc[
+                    self.runs["feature_set"] == row.feature_set, "model_type"
+                ]
+            )
+            with self.subTest(feature_set=row.feature_set):
+                self.assertIn(row.one_se_would_have_chosen, available)
 
 
 class CollectionTests(TableTests):
