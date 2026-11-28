@@ -5,11 +5,20 @@ carries in the manuscript and the function that computes it should not be able
 to drift apart.
 
 Two metrics need no threshold -- ROC-AUC and PR-AUC -- and five do. That
-distinction is not cosmetic: SMOTE makes the training prevalence 50% and shifts
-every predicted probability upward, so a run with SMOTE and a run without it
-can be compared on the first two and must not be compared on the other five.
-`THRESHOLD_FREE` and `THRESHOLD_DEPENDENT` exist so that a caller can enforce
-this rather than remember it.
+distinction is not cosmetic. Measured on the real B-cell data with XGBoost on
+PROP + LEN, out of fold, the class-imbalance correction a run uses decides
+where a fixed threshold falls:
+
+    correction                mean probability   recall    ROC-AUC
+    none                                0.2924   0.2349     0.6180
+    class_weight="balanced"             0.4358   0.4842     0.6136
+    SMOTE                               0.4417   0.4995     0.6103
+
+Recall more than doubles across corrections while the ranking barely moves. So
+two runs corrected differently may be compared on the first two metrics and
+must not be compared on the other five. `THRESHOLD_FREE` and
+`THRESHOLD_DEPENDENT` exist so a caller can enforce that rather than remember
+it, and `Ensemble.summary_table` refuses a table that mixes corrections.
 """
 
 from __future__ import annotations

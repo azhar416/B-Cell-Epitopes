@@ -1,0 +1,452 @@
+"""Gather the separate notebooks' runs into the manuscript's tables.
+
+Each comparison now runs in its own notebook, so the tables are assembled from
+several directories rather than produced by one sweep. That buys independence
+and costs a guarantee: nothing in the file layout stops four runs made on four
+different Kaggle images, with four different fold assignments, from being
+printed as one comparison.
+
+`check_comparable` is where that guarantee is reinstated. Runs are merged only
+when they agree on the fold signature and on the library versions; otherwise
+the mismatch is named and the merge is refused. A table is not worth more than
+the weakest assumption behind it, and this is the weakest one.
+
+A second rule is enforced on the way out, and it is about the **imbalance
+correction** rather than about SMOTE specifically. Measured on the real B-cell
+data with XGBoost on PROP + LEN, out of fold:
+
+    correction                mean probability   recall    ROC-AUC
+    none                                0.2924   0.2349     0.6180
+    class_weight="balanced"             0.4358   0.4842     0.6136
+    SMOTE                               0.4417   0.4995     0.6103
+
+Whichever correction a run uses decides where a fixed threshold falls, so the
+five threshold-dependent metrics of two runs corrected differently are not the
+same quantity -- recall moves from 0.23 to 0.50 on an essentially unchanged
+ranking. SMOTE and class weighting happen to land near each other; both land
+far from no correction, which is why the check keys on the correction as a
+whole and not on `use_smote` alone. ROC-AUC and PR-AUC barely move, which is
+why they are the selection metrics and the only ones a mixed table may carry.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from Ensemble.CFG import (
+    CANONICAL_ENVIRONMENT,
+    FEATURE_SET_LABELS,
+    FEATURE_SETS,
+    MODEL_TYPES,
+)
+from Ensemble.evaluation import (
+    METRIC_KEYS,
+    METRIC_LABELS,
+    THRESHOLD_DEPENDENT,
+    THRESHOLD_FREE,
+    standard_error,
+)
+
+MODEL_LABELS = {
+    "random_forest": "RF",
+    "logistic_regression": "LR",
+    "extra_trees": "ET",
+    "xgboost": "XGBOOST",
+    "mlp": "MLP",
+}
+
+#: Feature sets in the order the manuscript lists them.
+FEATURE_SET_ORDER = tuple(
+    name for name in ("perbandingan_1", "perbandingan_1b", "perbandingan_2",
+                      "perbandingan_3", "perbandingan_4", "proposed")
+    if name in FEATURE_SETS
+)
+
+
+def _correction_label(use_smote: bool, class_weight) -> str:
+    """How a run corrected the class imbalance, as one comparable label.
+
+    This is the thing that has to match before hard-prediction metrics may be
+    pooled. Two runs that corrected differently place a fixed threshold
+    differently, however similar their rankings are.
+    """
+    if use_smote:
+        return "smote"
+    if class_weight is None:
+        return "none"
+    return f"class_weight:{class_weight}"
+
+
+# ---------------------------------------------------------------------------
+# Loading
+# ---------------------------------------------------------------------------
+def load_runs(artifact_root: str | Path, verbose: bool = True) -> pd.DataFrame:
+    """Every run under `artifact_root`, one row each.
+
+    Walks `<feature_set>/<run_id>/` looking for `internal_report.json`, and
+    attaches the external numbers when `external_report.json` sits beside it. A
+    run without an internal report is not a run: the external leg alone carries
+    no selection and no folds, so it is skipped and reported.
+    """
+    root = Path(artifact_root)
+    if not root.is_dir():
+        raise FileNotFoundError(f"artifact directory not found: {root}")
+
+    rows, skipped = [], []
+    for internal_path in sorted(root.glob("*/*/internal_report.json")):
+        directory = internal_path.parent
+        internal = json.loads(internal_path.read_text(encoding="utf-8"))
+        row: dict[str, object] = {
+            "feature_set": internal["feature_set"],
+            "feature_set_label": internal.get(
+                "feature_set_label",
+                FEATURE_SET_LABELS.get(internal["feature_set"], internal["feature_set"]),
+            ),
+            "model_type": internal["model_type"],
+            "run_id": internal["run_id"],
+            "groups": " + ".join(internal.get("groups", [])),
+            "columns": internal["columns"],
+            "rows": internal["rows"],
+            "fold_signature": internal["fold_signature"],
+            "split_strategy": internal["split_strategy"],
+            "use_smote": bool(internal["config"]["USE_SMOTE"]),
+            "class_weight": internal["config"]["CLASS_WEIGHT"],
+            "correction": _correction_label(
+                bool(internal["config"]["USE_SMOTE"]),
+                internal["config"]["CLASS_WEIGHT"],
+            ),
+            "threshold": internal["config"]["PREDICTION_THRESHOLD"],
+            "selection_metric": internal["selection"]["metric"],
+            "selected": internal["selection"]["chosen"],
+            "selected_mean": internal["selection"]["chosen_mean"],
+            "best_mean_candidate": internal["selection"]["best_mean_candidate"],
+            "one_se_cutoff": internal["selection"]["one_se_cutoff"],
+            "environment_matches_canonical": bool(
+                internal.get("environment_matches_canonical", False)
+            ),
+            "directory": str(directory),
+        }
+        for key, value in internal["environment"].items():
+            row[f"env_{key}"] = value
+        for key in METRIC_KEYS:
+            row[f"internal_mean_{key}"] = internal["internal"][f"mean_{key}"]
+            row[f"internal_std_{key}"] = internal["internal"][f"std_{key}"]
+            row[f"internal_cell_{key}"] = internal["internal"][f"cell_{key}"]
+        per_protein = internal["internal"].get("per_protein", {})
+        row["internal_per_protein_roc_auc"] = per_protein.get("mean_roc_auc", np.nan)
+        row["internal_proteins_scored"] = per_protein.get("proteins_scored", 0)
+        row["internal_degenerate_folds"] = internal["internal"].get(
+            "degenerate_folds", 0
+        )
+
+        external_path = directory / "external_report.json"
+        row["has_external"] = external_path.is_file()
+        if row["has_external"]:
+            external = json.loads(external_path.read_text(encoding="utf-8"))
+            for key in METRIC_KEYS:
+                row[f"external_{key}"] = external["metrics"][key]
+            row["external_rows"] = external["external_rows"]
+            row["external_se_roc_auc"] = external["roc_auc_standard_error"]
+            row["external_degenerate"] = external["degenerate"]
+            row["internal_to_external_delta"] = external["internal_to_external_delta"]
+            row["constant_external_columns"] = len(
+                external.get("constant_external_columns", [])
+            )
+        rows.append(row)
+
+    for orphan in sorted(root.glob("*/*/external_report.json")):
+        if not (orphan.parent / "internal_report.json").is_file():
+            skipped.append(str(orphan.parent))
+
+    if not rows:
+        raise FileNotFoundError(f"no internal_report.json found under {root}")
+
+    frame = pd.DataFrame(rows)
+    frame["feature_set_rank"] = [
+        FEATURE_SET_ORDER.index(name) if name in FEATURE_SET_ORDER else len(FEATURE_SET_ORDER)
+        for name in frame["feature_set"]
+    ]
+    frame["model_rank"] = [
+        MODEL_TYPES.index(name) if name in MODEL_TYPES else len(MODEL_TYPES)
+        for name in frame["model_type"]
+    ]
+    frame = frame.sort_values(
+        ["feature_set_rank", "model_rank", "run_id"]
+    ).reset_index(drop=True)
+
+    if verbose:
+        print(f"  loaded {len(frame)} run(s) from {root}")
+        print(f"  {frame['feature_set'].nunique()} feature set(s), "
+              f"{frame['model_type'].nunique()} classifier(s), "
+              f"{int(frame['has_external'].sum())} with an external leg")
+        if skipped:
+            print(f"  skipped {len(skipped)} directory with an external report "
+                  "but no internal one:")
+            for name in skipped:
+                print(f"    {name}")
+    return frame
+
+
+# ---------------------------------------------------------------------------
+# Comparability
+# ---------------------------------------------------------------------------
+def check_comparable(runs: pd.DataFrame, strict: bool = True) -> dict:
+    """Verify these runs may sit in one table. Raises under `strict`.
+
+    Three things have to hold. The folds must be the same split, or the
+    per-fold means are not measuring the same thing. The library versions must
+    agree, because scikit-learn decides the split and pandas the row order
+    feeding it. And the imbalance correction must be the same, or the five
+    threshold-dependent metrics are on different scales.
+    """
+    problems: list[str] = []
+
+    signatures = sorted(runs["fold_signature"].unique())
+    if len(signatures) > 1:
+        detail = {
+            signature: sorted(
+                runs.loc[runs["fold_signature"] == signature, "run_id"]
+            )[:4]
+            for signature in signatures
+        }
+        problems.append(
+            f"{len(signatures)} different fold signatures: {detail}. These runs "
+            "were cross-validated on different splits, so their per-fold means "
+            "are not comparable."
+        )
+
+    environment_columns = [c for c in runs.columns if c.startswith("env_")]
+    for column in environment_columns:
+        versions = sorted(str(v) for v in runs[column].dropna().unique())
+        if len(versions) > 1:
+            problems.append(
+                f"{column[4:]} differs across runs: {versions}. The library "
+                "that decides the split must be the same for all of them."
+            )
+
+    corrections = sorted(runs["correction"].unique())
+    thresholds = sorted(runs["threshold"].unique())
+    mixed_correction = len(corrections) > 1
+    if len(thresholds) > 1:
+        problems.append(
+            f"different thresholds in one table: {thresholds}."
+        )
+
+    off_canonical = runs.loc[~runs["environment_matches_canonical"], "run_id"]
+    report = {
+        "runs": len(runs),
+        "fold_signatures": signatures,
+        "corrections": corrections,
+        "mixed_correction": mixed_correction,
+        "thresholds": thresholds,
+        "off_canonical_runs": sorted(off_canonical),
+        "problems": problems,
+        "comparable": not problems,
+    }
+    if problems and strict:
+        raise ValueError(
+            "these runs cannot be merged into one table:\n  - "
+            + "\n  - ".join(problems)
+        )
+    return report
+
+
+def report_comparability(runs: pd.DataFrame) -> dict:
+    """Print the comparability check without raising, and return it."""
+    report = check_comparable(runs, strict=False)
+    print(f"  fold signature: {', '.join(report['fold_signatures'])}"
+          + ("  <- NOT a single split" if len(report["fold_signatures"]) > 1 else ""))
+    if report["off_canonical_runs"]:
+        print(f"  {len(report['off_canonical_runs'])} run(s) were not made on the "
+              "canonical image; they are marked in the table.")
+    if report["mixed_correction"]:
+        print(f"  this set mixes imbalance corrections: "
+              f"{', '.join(report['corrections'])}.")
+        print("  Only ROC AUC and PR AUC may be compared across them. The")
+        print("  correction decides where a fixed threshold falls -- measured on")
+        print("  this data, recall moves from 0.23 to 0.50 on an essentially")
+        print("  unchanged ranking -- so the five threshold metrics are not the")
+        print("  same quantity.")
+    for problem in report["problems"]:
+        print(f"  PROBLEM: {problem}")
+    if report["comparable"]:
+        print("  comparable: one split, one environment, one threshold.")
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Tables
+# ---------------------------------------------------------------------------
+def _metric_keys(runs: pd.DataFrame, metrics) -> tuple[str, ...]:
+    if metrics is not None:
+        unknown = [key for key in metrics if key not in METRIC_KEYS]
+        if unknown:
+            raise ValueError(f"unknown metrics {unknown}; known: {METRIC_KEYS}")
+        return tuple(metrics)
+    corrections = sorted(runs["correction"].unique())
+    if len(corrections) > 1:
+        raise ValueError(
+            f"this set mixes imbalance corrections ({corrections}), so the "
+            "five threshold-dependent metrics are not the same quantity: the "
+            "correction decides where a fixed threshold falls. Pass "
+            f"metrics={THRESHOLD_FREE} to compare the two metrics that are "
+            "unaffected, or split the runs by correction."
+        )
+    return METRIC_KEYS
+
+
+def internal_table(
+    runs: pd.DataFrame,
+    metrics=None,
+    strict: bool = True,
+) -> pd.DataFrame:
+    """The internal table: one row per run, mean +/- SD over the folds."""
+    check_comparable(runs, strict=strict)
+    keys = _metric_keys(runs, metrics)
+    rows = []
+    for _, run in runs.iterrows():
+        row = {
+            "Feature Set": run["feature_set_label"],
+            "Combination": run["groups"] or "-",
+            "Model": MODEL_LABELS.get(run["model_type"], run["model_type"]),
+            "Columns": run["columns"],
+        }
+        for key in keys:
+            row[METRIC_LABELS[key]] = run[f"internal_cell_{key}"]
+        row["Per-protein ROC"] = f"{run['internal_per_protein_roc_auc']:.4f}"
+        if run["internal_degenerate_folds"]:
+            row["Note"] = f"{int(run['internal_degenerate_folds'])} degenerate fold(s)"
+        elif not run["environment_matches_canonical"]:
+            row["Note"] = "off-canonical image"
+        else:
+            row["Note"] = ""
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def external_table(
+    runs: pd.DataFrame,
+    metrics=None,
+    strict: bool = True,
+) -> pd.DataFrame:
+    """The external table: one row per run that has an external leg."""
+    present = runs.loc[runs["has_external"]].copy()
+    if present.empty:
+        raise ValueError("none of these runs has an external leg.")
+    check_comparable(present, strict=strict)
+    keys = _metric_keys(present, metrics)
+    rows = []
+    for _, run in present.iterrows():
+        row = {
+            "Feature Set": run["feature_set_label"],
+            "Combination": run["groups"] or "-",
+            "Model": MODEL_LABELS.get(run["model_type"], run["model_type"]),
+            "Columns": run["columns"],
+        }
+        for key in keys:
+            row[METRIC_LABELS[key]] = f"{run[f'external_{key}']:.4f}"
+        row["Internal ROC"] = f"{run['internal_mean_roc_auc']:.4f}"
+        row["Delta"] = f"{run['internal_to_external_delta']:+.4f}"
+        notes = []
+        if run.get("external_degenerate"):
+            notes.append("degenerate at this threshold")
+        if run.get("constant_external_columns"):
+            notes.append(
+                f"{int(run['constant_external_columns'])} column(s) constant here"
+            )
+        row["Note"] = "; ".join(notes)
+        rows.append(row)
+    frame = pd.DataFrame(rows)
+    frame.attrs["standard_error"] = float(present["external_se_roc_auc"].mean())
+    return frame
+
+
+def select_best_per_feature_set(
+    runs: pd.DataFrame,
+    metric: str = "roc_auc",
+) -> pd.DataFrame:
+    """The classifier each feature set would be reported with.
+
+    Applies the same one-standard-error rule the hyperparameter search uses,
+    across classifiers this time: the highest mean, then -- among those within
+    one standard error of it -- the one with fewer columns, and failing that
+    the earlier classifier in the canonical order. Reporting the maximum
+    instead would be reporting a maximum over five noisy numbers.
+    """
+    chosen = []
+    for feature_set, group in runs.groupby("feature_set", sort=False):
+        means = group[f"internal_mean_{metric}"]
+        best_index = means.idxmax()
+        best = runs.loc[best_index]
+        # SE of the best run's own folds, recovered from its stored std.
+        best_se = float(best[f"internal_std_{metric}"]) / np.sqrt(5)
+        cutoff = float(best[f"internal_mean_{metric}"]) - best_se
+        tied = group.loc[means >= cutoff]
+        pick = tied.sort_values(
+            ["columns", "model_rank"], ascending=[True, True]
+        ).iloc[0]
+        chosen.append(
+            {
+                "feature_set": feature_set,
+                "feature_set_label": pick["feature_set_label"],
+                "model_type": pick["model_type"],
+                "run_id": pick["run_id"],
+                "columns": pick["columns"],
+                f"mean_{metric}": pick[f"internal_mean_{metric}"],
+                "best_mean": best[f"internal_mean_{metric}"],
+                "best_model": best["model_type"],
+                "one_se_cutoff": cutoff,
+                "tied_within_one_se": int(len(tied)),
+                "chose_the_maximum": bool(pick["run_id"] == best["run_id"]),
+            }
+        )
+    return pd.DataFrame(chosen)
+
+
+def render(frame: pd.DataFrame, separator: str = "\t") -> str:
+    """The table as text, for pasting into the manuscript."""
+    columns = list(frame.columns)
+    lines = [separator.join(columns)]
+    for _, row in frame.iterrows():
+        lines.append(separator.join(str(row[column]) for column in columns))
+    return "\n".join(lines) + "\n"
+
+
+def write_tables(
+    runs: pd.DataFrame,
+    destination: str | Path,
+    metrics=None,
+    strict: bool = True,
+) -> list[Path]:
+    """Write the internal table, the external table and the selection."""
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    written = []
+
+    internal = internal_table(runs, metrics=metrics, strict=strict)
+    path = destination / "internal_table.tsv"
+    path.write_text(render(internal), encoding="utf-8")
+    written.append(path)
+
+    if runs["has_external"].any():
+        external = external_table(runs, metrics=metrics, strict=strict)
+        path = destination / "external_table.tsv"
+        path.write_text(render(external), encoding="utf-8")
+        written.append(path)
+
+    selection = select_best_per_feature_set(runs)
+    path = destination / "selected_per_feature_set.csv"
+    selection.to_csv(path, index=False)
+    written.append(path)
+
+    path = destination / "comparability.json"
+    path.write_text(
+        json.dumps(check_comparable(runs, strict=False), indent=2, default=str) + "\n",
+        encoding="utf-8",
+    )
+    written.append(path)
+    return written
