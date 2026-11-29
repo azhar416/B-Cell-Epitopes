@@ -109,6 +109,119 @@ FEATURE_SET_NOTEBOOKS = {
 #: derived from the CSV.
 EMBEDDING_FEATURE_SETS = ("perbandingan_4",)
 
+#: The classifier each published feature set was evaluated with in its own
+#: paper, which is what an architecture comparison needs: reproducing a feature
+#: set and then sweeping our own classifiers over it compares feature sets, not
+#: methods.
+#:
+#: `None` means the paper has not been read for this yet, and every accessor
+#: refuses rather than falling back to a default -- attributing a classifier to
+#: a published method on a guess would misreport someone else's work.
+#:
+#: Two complications to record when filling this in. Cihan and Ozger 2022 is
+#: itself a classifier comparison (random forest, SVM, logistic regression,
+#: bagged decision trees, k-nearest neighbours and a single decision tree), so
+#: its reference configuration is whichever of those the paper reports as its
+#: best, not "the" classifier. And a paper may have used an estimator this
+#: study does not carry -- a single decision tree, bagging, or an SVM -- in
+#: which case it has to be added to MODEL_TYPES before its row can be built.
+REFERENCE_MODELS: dict[str, str | None] = {
+    # Cihan & Ozger 2022, Computational Biology and Chemistry 98:107688.
+    # Six classifiers are compared (RF, SVM, logistic regression, bagging with
+    # decision tree, kNN, decision tree) and RF wins on every metric: Table 9
+    # gives 0.956 AUC / 0.953 PRC on SMOTE B-cell, and the abstract states
+    # "the most successful predictions were obtained with the random forest
+    # (RF) method".
+    #
+    # Their protocol differs from this study's in one way that matters more
+    # than the classifier. Section 3.1: the B-cell set is expanded by SMOTE to
+    # 20,942 rows and only THEN "divided into 80% training and 20% testing".
+    # Oversampling before the split puts synthetic points built from training
+    # rows into the test set, and the split is not grouped by protein either,
+    # so peptides of one protein appear on both sides. Their 0.956 and this
+    # study's figures are not measuring the same thing.
+    "perbandingan_1": "random_forest",
+    # Same paper. FS-1b is its SARS-CoV engineering -- Section 2.1 drops
+    # protein length and the four descriptors there because "all peptides in
+    # the SARS-CoV dataset were identified from the same protein sequence" --
+    # applied to both datasets. RF is its best classifier there too (Table 4).
+    "perbandingan_1b": "random_forest",
+    # Jain et al. 2021, Results in Physics 21:103813. The proposed method is
+    # not a single classifier: Algorithm 2 stacks gradient boosting and random
+    # forest at level 0 under an XGBoost meta-learner. Table 2 gives that stack
+    # 0.919 AUC on the B-cell set against 0.909 for random forest alone, and
+    # the abstract quotes 0.919 as the study's result. (Their Conclusion swaps
+    # the two figures, attributing 0.919 to random forest and 0.908 to the
+    # ensemble; Table 2 and the abstract agree against it, so the table is
+    # taken as authoritative.)
+    #
+    # Their protocol is a plain random 80/20 split -- Algorithm 2 line 2,
+    # SplitData(x, y, test_size=0.2) -- with no protein grouping and no
+    # resampling. The nine features after their feature-importance step are
+    # exactly FS-2 as reconstructed here.
+    "perbandingan_2": "stacked_ensemble",
+    # Gurcan 2025, PeerJ Computer Science 11:e2970. Ten ensemble classifiers
+    # are compared across nine resampling schemes; ExtraTrees has both the
+    # highest mean ROC-AUC over all schemes (Table 7, 0.9412) and the single
+    # best score (0.9899 with SMOTE-ENN), and the abstract names that pairing
+    # as the study's result.
+    #
+    # Two departures from this study, both in the direction of a higher
+    # number. The resampled data is split, not the raw data -- the Methods
+    # call train_test_split with stratify=y_resampled -- so synthetic rows
+    # built from training peptides land in the test set. And the split is not
+    # grouped by protein while `parent_protein_id` is one of the nine features
+    # RFE selected, so the model is handed the protein's identity and then
+    # tested on peptides of proteins it has already seen. Their baseline with
+    # no resampling at all is already 0.8572.
+    "perbandingan_3": "extra_trees",
+    # Das & Frishman 2026, Computational and Structural Biotechnology Journal
+    # 31:94-100. Section 2.5 tests fourteen estimators and Section 3.4 states
+    # "we selected SVM for further analyses"; the selection metric there is
+    # MCC, not ROC-AUC, and the imbalance is handled by downsampling negatives
+    # to 1:1 rather than by SMOTE. Both differences belong in the Discussion.
+    "perbandingan_4": "svm",
+}
+
+
+def reference_model(feature_set: str) -> str:
+    """The classifier a published set is compared with, as published."""
+    if feature_set not in REFERENCE_MODELS:
+        raise ValueError(
+            f"{feature_set!r} has no reference classifier entry; known sets "
+            f"are {sorted(REFERENCE_MODELS)}."
+        )
+    model_type = REFERENCE_MODELS[feature_set]
+    if model_type is None:
+        raise ValueError(
+            f"REFERENCE_MODELS[{feature_set!r}] is unset, so the as-published "
+            "row for this set cannot be built. Fill it in from the paper; do "
+            "not substitute a default, because that would attribute a "
+            "classifier the paper did not use."
+        )
+    if model_type not in MODEL_TYPES:
+        raise ValueError(
+            f"REFERENCE_MODELS[{feature_set!r}] is {model_type!r}, which is "
+            f"not in MODEL_TYPES {MODEL_TYPES}. Add the estimator to "
+            "Ensemble.model before asking for this row."
+        )
+    return model_type
+
+
+def reference_models_ready() -> tuple[str, ...]:
+    """The feature sets whose reference classifier is known and available."""
+    ready = []
+    for feature_set in REFERENCE_MODELS:
+        try:
+            reference_model(feature_set)
+        except ValueError:
+            continue
+        ready.append(feature_set)
+    return tuple(ready)
+
+
+#: Every estimator this study can build. Not every one of them is swept --
+#: see DEFAULT_ROSTER.
 MODEL_TYPES = (
     "random_forest",
     "logistic_regression",
@@ -117,6 +230,27 @@ MODEL_TYPES = (
     "mlp",
     "knn",
     "hist_gradient_boosting",
+    "svm",
+    "stacked_ensemble",
+)
+
+#: The estimators the sweep and the ensemble library actually run.
+#:
+#: The SVM is excluded on measured cost, not on preference. With
+#: probability=True a single SVC fit grows as about n^2.3 and, at ~20,900
+#: post-SMOTE rows, takes roughly 0.9 minutes on 11 columns, 5 minutes on 72
+#: and 44 minutes on the 1024-column ProtT5 matrix. Sweeping it over sixteen
+#: combinations would cost about 55 hours; running it once per fold on FS-4
+#: costs about 3.6 hours. So it stays available as a reference configuration
+#: -- BLMPred is an SVM, and an architecture comparison needs the real thing --
+#: while the sweep keeps the seven estimators that finish.
+#: Neither the SVM nor the stacked ensemble is swept. The SVM is excluded on
+#: cost; the stack is excluded because it is one paper's specific architecture
+#: rather than a general-purpose classifier, and sweeping it over sixteen
+#: combinations would report it as something its authors never proposed.
+DEFAULT_ROSTER = tuple(
+    model for model in MODEL_TYPES
+    if model not in ("svm", "stacked_ensemble")
 )
 
 DATASET_NAMES = ("bcell", "sars")
@@ -185,6 +319,17 @@ def _tuning_candidates() -> dict[str, list[dict[str, object]]]:
             {"KNN_NEIGHBORS": 31, "KNN_WEIGHTS": "distance"},
             {"KNN_P": 1},
             {"KNN_NEIGHBORS": 31, "KNN_P": 1},
+        ],
+        # Available for completeness; the FS-4 reference row is run untuned,
+        # because eight candidates on 1024 columns is about 29 hours.
+        "svm": [
+            {"SVM_C": 0.1},
+            {"SVM_C": 10.0},
+            {"SVM_C": 100.0},
+            {"SVM_GAMMA": "auto"},
+            {"SVM_KERNEL": "linear"},
+            {"SVM_C": 10.0, "SVM_GAMMA": "auto"},
+            {"SVM_C": 0.1, "SVM_KERNEL": "linear"},
         ],
         "hist_gradient_boosting": [
             {"HGB_MAX_LEAF_NODES": 15},
@@ -260,6 +405,27 @@ class CFG:
     HGB_MAX_LEAF_NODES: int = 31
     HGB_MIN_SAMPLES_LEAF: int = 20
     HGB_L2_REGULARIZATION: float = 0.0
+    #: The level-0 and level-1 settings Jain et al. 2021 specify in their
+    #: Material section: random forest n_estimators=100 max_features=5,
+    #: gradient boosting n_estimators=100, and an XGBoost meta-learner with
+    #: n_estimators=1000, max_depth=4, learning_rate=0.005.
+    STACK_FOREST_TREES: int = 100
+    STACK_FOREST_MAX_FEATURES: int | str = 5
+    STACK_BOOSTING_STAGES: int = 100
+    STACK_META_ESTIMATORS: int = 1000
+    STACK_META_MAX_DEPTH: int = 4
+    STACK_META_LEARNING_RATE: float = 0.005
+    #: Their Algorithm 2 builds the meta-learner's training set from a single
+    #: 70/30 holdout of the training rows. scikit-learn's StackingClassifier
+    #: requires its `cv` to be a partition, so three-fold stacking is used
+    #: instead: the same one-third held out per fold, but every training row
+    #: contributes to the meta-learner instead of only 30% of them. That is
+    #: the stronger design, which is the safe direction for a comparator --
+    #: it cannot be said that the published method was handicapped here.
+    STACK_CV_FOLDS: int = 3
+    SVM_C: float = 1.0
+    SVM_KERNEL: str = "rbf"
+    SVM_GAMMA: str | float = "scale"
 
     TUNING_CANDIDATES: dict[str, list[dict[str, object]]] = field(
         default_factory=_tuning_candidates
@@ -308,6 +474,21 @@ class CFG:
             raise ValueError(
                 "CLASS_WEIGHT must be 'balanced', 'balanced_subsample', or None."
             )
+        if self.STACK_CV_FOLDS < 2:
+            raise ValueError("STACK_CV_FOLDS must be at least 2.")
+        if self.STACK_FOREST_TREES < 1 or self.STACK_BOOSTING_STAGES < 1:
+            raise ValueError("the stack's level-0 sizes must be positive.")
+        if self.SVM_C <= 0:
+            raise ValueError("SVM_C must be positive.")
+        if self.SVM_KERNEL not in {"rbf", "linear", "poly", "sigmoid"}:
+            raise ValueError(
+                "SVM_KERNEL must be 'rbf', 'linear', 'poly' or 'sigmoid'."
+            )
+        if isinstance(self.SVM_GAMMA, str):
+            if self.SVM_GAMMA not in {"scale", "auto"}:
+                raise ValueError("SVM_GAMMA must be 'scale', 'auto' or a number.")
+        elif self.SVM_GAMMA <= 0:
+            raise ValueError("SVM_GAMMA must be positive.")
         if self.KNN_NEIGHBORS < 1:
             raise ValueError("KNN_NEIGHBORS must be positive.")
         if self.KNN_WEIGHTS not in {"uniform", "distance"}:

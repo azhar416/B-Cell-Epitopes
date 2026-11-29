@@ -15,7 +15,13 @@ from dataclasses import fields
 import numpy as np
 from sklearn.pipeline import Pipeline
 
-from Ensemble.CFG import CFG, MODELS_WITHOUT_CLASS_WEIGHT, MODEL_TYPES
+from Ensemble.CFG import (
+    CFG,
+    DEFAULT_ROSTER,
+    MODELS_WITHOUT_CLASS_WEIGHT,
+    MODEL_TYPES,
+    reference_model,
+)
 from Ensemble.dataset import make_folds
 from Ensemble.model import (
     SCALED_MODELS,
@@ -101,13 +107,27 @@ class ClassWeightTests(unittest.TestCase):
         all seven identically.
         """
         for model_type in MODEL_TYPES:
-            params = build_model(
+            classifier = build_model(
                 config_for(model_type), [0, 1, 0, 1]
-            ).named_steps["classifier"].get_params()
+            ).named_steps["classifier"]
+            params = classifier.get_params()
             has_weight = "class_weight" in params
             has_scale = "scale_pos_weight" in params
             with self.subTest(model=model_type):
-                if model_type in MODELS_WITHOUT_CLASS_WEIGHT:
+                if model_type == "stacked_ensemble":
+                    # A composite: the correction lives in its components, so
+                    # neither keyword appears on the stack itself.
+                    self.assertFalse(has_weight or has_scale)
+                    level_zero = dict(classifier.estimators)
+                    self.assertIn(
+                        "class_weight",
+                        level_zero["random_forest"].get_params(),
+                    )
+                    self.assertIn(
+                        "scale_pos_weight",
+                        classifier.final_estimator.get_params(),
+                    )
+                elif model_type in MODELS_WITHOUT_CLASS_WEIGHT:
                     self.assertFalse(has_weight or has_scale)
                 elif model_type == "xgboost":
                     self.assertTrue(has_scale)
@@ -118,7 +138,8 @@ class ClassWeightTests(unittest.TestCase):
 
     def test_a_balanced_weight_reaches_the_estimator(self):
         for model_type in MODEL_TYPES:
-            if model_type in MODELS_WITHOUT_CLASS_WEIGHT or model_type == "xgboost":
+            if (model_type in MODELS_WITHOUT_CLASS_WEIGHT
+                    or model_type in ("xgboost", "stacked_ensemble")):
                 continue
             config = config_for(model_type, USE_SMOTE=False, CLASS_WEIGHT="balanced")
             built = build_model(config, [0, 1, 0, 1])
@@ -140,21 +161,31 @@ class ClassWeightTests(unittest.TestCase):
 
 
 class TuningCandidateTests(unittest.TestCase):
-    def test_every_model_offers_the_same_number_of_candidates(self):
-        """Otherwise one model pays a larger maximum than the others."""
+    def test_every_swept_model_offers_the_same_number_of_candidates(self):
+        """Otherwise one model pays a larger maximum than the others.
+
+        The invariant is about the models that compete in one table. A
+        reference configuration is run as its paper specifies it, untuned, so
+        it is outside this.
+        """
         counts = {
             model_type: len(tuning_candidates(config_for(model_type)))
-            for model_type in MODEL_TYPES
+            for model_type in DEFAULT_ROSTER
         }
         self.assertEqual(set(counts.values()), {8}, counts)
 
+    def test_the_stack_has_no_candidates_because_its_paper_fixes_them(self):
+        self.assertEqual(
+            tuning_candidates(config_for("stacked_ensemble")), [None]
+        )
+
     def test_candidate_zero_is_always_the_configuration_as_given(self):
-        for model_type in MODEL_TYPES:
+        for model_type in DEFAULT_ROSTER:
             with self.subTest(model=model_type):
                 self.assertIsNone(tuning_candidates(config_for(model_type))[0])
 
     def test_tuning_off_leaves_exactly_the_default(self):
-        for model_type in MODEL_TYPES:
+        for model_type in DEFAULT_ROSTER:
             with self.subTest(model=model_type):
                 self.assertEqual(
                     tuning_candidates(config_for(model_type), tune=False), [None]
@@ -162,13 +193,13 @@ class TuningCandidateTests(unittest.TestCase):
 
     def test_every_override_names_a_field_that_exists(self):
         known = {field.name for field in fields(CFG)}
-        for model_type in MODEL_TYPES:
+        for model_type in DEFAULT_ROSTER:
             for override in tuning_candidates(config_for(model_type))[1:]:
                 with self.subTest(model=model_type, override=override):
                     self.assertTrue(set(override) <= known, set(override) - known)
 
     def test_every_override_builds_a_model(self):
-        for model_type in MODEL_TYPES:
+        for model_type in DEFAULT_ROSTER:
             config = config_for(model_type)
             for override in tuning_candidates(config)[1:]:
                 with self.subTest(model=model_type, override=override):
@@ -233,7 +264,8 @@ class WeightTests(unittest.TestCase):
                 self.assertEqual(weights.size, self.features.shape[1])
 
     def test_the_others_report_none_rather_than_something_misread(self):
-        for model_type in ("mlp", "knn", "hist_gradient_boosting"):
+        for model_type in ("mlp", "knn", "hist_gradient_boosting", "svm",
+                           "stacked_ensemble"):
             config = config_for(model_type)
             fitted = build_model(config, self.labels)
             fitted.fit(self.features, self.labels)
@@ -241,9 +273,70 @@ class WeightTests(unittest.TestCase):
                 self.assertIsNone(model_weights(fitted, self.features.columns))
 
     def test_every_model_is_covered_by_one_of_the_two_cases(self):
+        """A new estimator must be placed in one group or the other."""
         self.assertEqual(
-            set(self.EXPOSES_WEIGHTS) | {"mlp", "knn", "hist_gradient_boosting"},
+            set(self.EXPOSES_WEIGHTS)
+            | {"mlp", "knn", "hist_gradient_boosting", "svm",
+               "stacked_ensemble"},
             set(MODEL_TYPES),
+        )
+
+    def test_a_linear_svm_does_expose_coefficients(self):
+        """So the SVM's group depends on its kernel, and rbf is the default."""
+        config = config_for("svm", SVM_KERNEL="linear")
+        fitted = build_model(config, self.labels)
+        fitted.fit(self.features, self.labels)
+        weights = model_weights(fitted, self.features.columns)
+        self.assertIsNotNone(weights)
+        self.assertEqual(weights.size, self.features.shape[1])
+        self.assertEqual(CFG().SVM_KERNEL, "rbf")
+
+
+class RosterTests(unittest.TestCase):
+    """MODEL_TYPES is what can be built; DEFAULT_ROSTER is what gets swept."""
+
+    def test_the_roster_is_a_subset_of_what_can_be_built(self):
+        self.assertTrue(set(DEFAULT_ROSTER) <= set(MODEL_TYPES))
+
+    def test_the_svm_is_buildable_but_not_swept(self):
+        """Excluded on measured cost: ~44 min per fit on 1024 columns."""
+        self.assertIn("svm", MODEL_TYPES)
+        self.assertNotIn("svm", DEFAULT_ROSTER)
+
+    def test_the_stack_is_buildable_but_not_swept(self):
+        """It is one paper's architecture, not a general-purpose classifier."""
+        self.assertIn("stacked_ensemble", MODEL_TYPES)
+        self.assertNotIn("stacked_ensemble", DEFAULT_ROSTER)
+
+    def test_every_other_estimator_is_swept(self):
+        self.assertEqual(
+            set(MODEL_TYPES) - set(DEFAULT_ROSTER),
+            {"svm", "stacked_ensemble"},
+        )
+
+    def test_every_published_set_now_has_a_reference_classifier(self):
+        from Ensemble.CFG import REFERENCE_MODELS
+        for feature_set in REFERENCE_MODELS:
+            with self.subTest(feature_set=feature_set):
+                self.assertIn(reference_model(feature_set), MODEL_TYPES)
+
+    def test_a_reference_classifier_may_sit_outside_the_roster(self):
+        """Two published methods are estimators the sweep does not run."""
+        self.assertEqual(reference_model("perbandingan_4"), "svm")
+        self.assertEqual(reference_model("perbandingan_2"), "stacked_ensemble")
+        for model_type in ("svm", "stacked_ensemble"):
+            self.assertNotIn(model_type, DEFAULT_ROSTER)
+
+    def test_the_stack_is_the_architecture_its_paper_proposed(self):
+        """Gradient boosting and random forest under an XGBoost meta-learner."""
+        built = build_model(config_for("stacked_ensemble"), [0, 1, 0, 1])
+        stack = built.named_steps["classifier"]
+        self.assertEqual(
+            [name for name, _ in stack.estimators],
+            ["gradient_boosting", "random_forest"],
+        )
+        self.assertEqual(
+            type(stack.final_estimator).__name__, "XGBClassifier"
         )
 
 
@@ -259,7 +352,7 @@ class OutOfFoldTests(unittest.TestCase):
         cls.features = features_for(config_for("random_forest"), cls.frame)
 
     def test_each_model_scores_every_row_exactly_once(self):
-        for model_type in MODEL_TYPES:
+        for model_type in DEFAULT_ROSTER:
             config = config_for(model_type)
             probabilities, _ = out_of_fold(
                 config, self.features, self.labels, self.folds

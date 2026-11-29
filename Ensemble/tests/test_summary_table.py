@@ -16,7 +16,13 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 
-from Ensemble.CFG import CFG, MODEL_TYPES
+from Ensemble.CFG import (
+    CFG,
+    MODEL_TYPES,
+    REFERENCE_MODELS,
+    reference_model,
+    reference_models_ready,
+)
 from Ensemble.collect_artifacts import collect, describe_runs, find_runs, missing_runs
 from Ensemble.dataset import make_folds
 from Ensemble.evaluation import THRESHOLD_FREE
@@ -26,6 +32,8 @@ from Ensemble.summary_table import (
     internal_table,
     load_runs,
     render,
+    headline_table,
+    reference_table,
     select_best_per_feature_set,
     write_tables,
 )
@@ -127,10 +135,21 @@ class TableTests(unittest.TestCase):
         self.assertEqual(text.count("\n"), len(self.runs) + 1)
         self.assertIn("\t", text)
 
-    def test_write_tables_produces_four_files(self):
+    def test_write_tables_names_every_table_it_produces(self):
+        """Named rather than counted, so adding a table does not fail this."""
         with TemporaryDirectory() as directory:
             written = write_tables(self.runs, directory)
-        self.assertEqual(len(written), 4)
+        names = {path.name for path in written}
+        self.assertEqual(
+            names,
+            {
+                "internal_table.tsv",
+                "external_table.tsv",
+                "headline_table.tsv",
+                "selected_per_feature_set.csv",
+                "comparability.json",
+            },
+        )
 
     def test_an_orphan_external_report_is_not_treated_as_a_run(self):
         with TemporaryDirectory() as directory:
@@ -251,6 +270,181 @@ class MixedCorrectionTests(unittest.TestCase):
     def test_an_unknown_metric_is_refused(self):
         with self.assertRaises(ValueError):
             internal_table(self.runs, metrics=("nonsense",))
+
+
+class HeadlineTableTests(TableTests):
+    """The manuscript's main comparison: published, proposed, ensemble."""
+
+    @staticmethod
+    def _ensembles():
+        return pd.DataFrame([
+            {"partition": "P1", "members": "PL + AAC", "voting": "soft",
+             "columns": 25, "mean_roc_auc": 0.80, "cell_roc_auc": "0.8000 +/- 0.01",
+             "per_protein_mean": 0.61, "admitted": False},
+            {"partition": "P3", "members": "PL + AAC+FLANK", "voting": "rank",
+             "columns": 67, "mean_roc_auc": 0.70, "cell_roc_auc": "0.7000 +/- 0.02",
+             "per_protein_mean": 0.60, "admitted": False},
+        ])
+
+    def _with_reference(self, **models):
+        original = dict(REFERENCE_MODELS)
+        for key in REFERENCE_MODELS:
+            REFERENCE_MODELS[key] = None
+        REFERENCE_MODELS.update(models)
+        return original
+
+    def test_it_refuses_when_there_is_nothing_to_compare(self):
+        original = self._with_reference()
+        try:
+            with self.assertRaises(ValueError):
+                headline_table(self.runs.loc[self.runs["feature_set"] == "nope"])
+        finally:
+            REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
+
+    def test_a_published_row_and_a_proposed_row_sit_in_one_table(self):
+        original = self._with_reference(perbandingan_2="extra_trees")
+        try:
+            table = headline_table(self.runs)
+        finally:
+            REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
+        self.assertEqual(set(table["Kind"]), {"published", "proposed"})
+        self.assertEqual(len(table), 2)
+
+    def test_the_search_size_is_stated_for_every_row(self):
+        """A published row is one configuration; a proposed row is a maximum."""
+        original = self._with_reference(perbandingan_2="extra_trees")
+        try:
+            table = headline_table(self.runs, self._ensembles())
+        finally:
+            REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
+        published = table.loc[table["Kind"] == "published", "Searched"]
+        self.assertTrue((published == 1).all())
+        ensemble = table.loc[
+            table["Method"].str.startswith("Proposed, disjoint"), "Searched"
+        ]
+        self.assertEqual(int(ensemble.iloc[0]), 2)
+
+    def test_rows_are_ordered_by_the_metric(self):
+        original = self._with_reference(perbandingan_2="extra_trees")
+        try:
+            table = headline_table(self.runs, self._ensembles())
+        finally:
+            REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
+        values = [
+            float(cell.split(" ")[0]) for cell in table["Internal ROC AUC"]
+        ]
+        self.assertEqual(values, sorted(values, reverse=True))
+
+    def test_an_unadmitted_ensemble_is_labelled_as_such(self):
+        original = self._with_reference(perbandingan_2="extra_trees")
+        try:
+            table = headline_table(self.runs, self._ensembles())
+        finally:
+            REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
+        method = table.loc[
+            table["Method"].str.startswith("Proposed, disjoint"), "Method"
+        ].iloc[0]
+        self.assertIn("not admitted", method)
+
+    def test_an_admitted_ensemble_is_preferred_over_a_higher_unadmitted_one(self):
+        """Admission comes first; the raw maximum does not win by itself."""
+        ensembles = self._ensembles()
+        ensembles.loc[1, "admitted"] = True          # the 0.70 row
+        original = self._with_reference(perbandingan_2="extra_trees")
+        try:
+            table = headline_table(self.runs, ensembles)
+        finally:
+            REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
+        row = table.loc[table["Method"].str.startswith("Proposed, disjoint")].iloc[0]
+        self.assertIn("P3", row["Configuration"])
+        self.assertNotIn("not admitted", row["Method"])
+
+    def test_omitting_the_ensembles_leaves_them_out_rather_than_failing(self):
+        original = self._with_reference(perbandingan_2="extra_trees")
+        try:
+            table = headline_table(self.runs, None)
+        finally:
+            REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
+        self.assertFalse(table["Method"].str.contains("ensemble").any())
+
+    def test_a_reference_classifier_that_was_never_run_is_reported(self):
+        original = self._with_reference(perbandingan_1="xgboost")
+        try:
+            table = headline_table(self.runs)
+        finally:
+            REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
+        self.assertIn("perbandingan_1", table.attrs["missing_reference_rows"])
+
+
+class ReferenceModelTests(TableTests):
+    """The as-published comparison: the paper's features AND its classifier."""
+
+    def test_an_unset_reference_classifier_is_refused_not_defaulted(self):
+        """Guessing here would misattribute a published method."""
+        for feature_set, model_type in REFERENCE_MODELS.items():
+            if model_type is not None:
+                continue
+            with self.subTest(feature_set=feature_set):
+                with self.assertRaises(ValueError) as caught:
+                    reference_model(feature_set)
+                self.assertIn("unset", str(caught.exception))
+
+    def test_an_unknown_feature_set_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            reference_model("perbandingan_99")
+        self.assertIn("perbandingan_99", str(caught.exception))
+
+    def test_a_reference_classifier_must_be_one_the_study_can_build(self):
+        original = REFERENCE_MODELS["perbandingan_2"]
+        REFERENCE_MODELS["perbandingan_2"] = "support_vector_machine"
+        try:
+            with self.assertRaises(ValueError) as caught:
+                reference_model("perbandingan_2")
+            self.assertIn("MODEL_TYPES", str(caught.exception))
+        finally:
+            REFERENCE_MODELS["perbandingan_2"] = original
+
+    def test_the_table_refuses_while_nothing_is_filled_in(self):
+        if reference_models_ready():
+            self.skipTest("some reference classifiers are now known")
+        with self.assertRaises(ValueError) as caught:
+            reference_table(self.runs)
+        self.assertIn("REFERENCE_MODELS", str(caught.exception))
+
+    def test_the_table_builds_once_a_reference_is_known(self):
+        original = dict(REFERENCE_MODELS)
+        for key in REFERENCE_MODELS:
+            REFERENCE_MODELS[key] = None
+        REFERENCE_MODELS["perbandingan_2"] = "extra_trees"
+        try:
+            table = reference_table(self.runs)
+            self.assertEqual(len(table), 1)
+            self.assertIn("Model (as published)", table.columns)
+            self.assertIn("Best of our roster", table.columns)
+            self.assertIn("Cost of pinning", table.columns)
+            # Pinning can never beat the maximum it is drawn from.
+            self.assertTrue(table["Cost of pinning"].str.match(r"[+-]").all())
+            self.assertLessEqual(float(table["Cost of pinning"].iloc[0]), 0.0)
+        finally:
+            REFERENCE_MODELS.clear()
+            REFERENCE_MODELS.update(original)
+
+    def test_a_reference_pair_that_was_never_run_is_named(self):
+        original = dict(REFERENCE_MODELS)
+        for key in REFERENCE_MODELS:
+            REFERENCE_MODELS[key] = None
+        REFERENCE_MODELS["perbandingan_1"] = "xgboost"
+        try:
+            with self.assertRaises(ValueError) as caught:
+                reference_table(self.runs)
+            self.assertIn("xgboost", str(caught.exception))
+        finally:
+            REFERENCE_MODELS.clear()
+            REFERENCE_MODELS.update(original)
+
+    def test_an_unknown_leg_is_refused(self):
+        with self.assertRaises(ValueError):
+            reference_table(self.runs, leg="sideways")
 
 
 class SelectionAcrossModelsTests(TableTests):

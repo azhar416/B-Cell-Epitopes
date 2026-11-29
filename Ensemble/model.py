@@ -21,14 +21,18 @@ from dataclasses import fields, replace
 import numpy as np
 from sklearn.ensemble import (
     ExtraTreesClassifier,
+    GradientBoostingClassifier,
     HistGradientBoostingClassifier,
     RandomForestClassifier,
+    StackingClassifier,
 )
 from sklearn.linear_model import LogisticRegression
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
+from sklearn.model_selection import StratifiedKFold
 from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
 
 from Ensemble.CFG import CFG, MODEL_TYPES, MODELS_WITHOUT_CLASS_WEIGHT
 
@@ -37,7 +41,7 @@ from Ensemble.CFG import CFG, MODEL_TYPES, MODELS_WITHOUT_CLASS_WEIGHT
 #: [0, 1]; without scaling the former dominates both of these. For k-nearest
 #: neighbours it decides the result outright: unscaled, the distance between
 #: two peptides is almost entirely the difference in their lengths.
-SCALED_MODELS = ("logistic_regression", "mlp", "knn")
+SCALED_MODELS = ("logistic_regression", "mlp", "knn", "svm")
 
 
 def apply_overrides(config: CFG, override: dict[str, object] | None) -> CFG:
@@ -161,6 +165,63 @@ def build_model(config: CFG, fit_labels=None) -> Pipeline:
             weights=config.KNN_WEIGHTS,
             p=config.KNN_P,
             n_jobs=-1,
+        )
+    elif model_type == "stacked_ensemble":
+        # Jain et al. 2021, Algorithm 2: gradient boosting and random forest at
+        # level 0, an XGBoost meta-learner at level 1. See STACK_CV_FOLDS in
+        # CFG for why the meta-learner is trained on three-fold out-of-fold
+        # predictions rather than their single 70/30 holdout.
+        from xgboost import XGBClassifier
+
+        classifier = StackingClassifier(
+            estimators=[
+                (
+                    "gradient_boosting",
+                    GradientBoostingClassifier(
+                        n_estimators=config.STACK_BOOSTING_STAGES,
+                        random_state=config.RANDOM_STATE,
+                    ),
+                ),
+                (
+                    "random_forest",
+                    RandomForestClassifier(
+                        n_estimators=config.STACK_FOREST_TREES,
+                        max_features=config.STACK_FOREST_MAX_FEATURES,
+                        class_weight=config.CLASS_WEIGHT,
+                        random_state=config.RANDOM_STATE,
+                        n_jobs=-1,
+                    ),
+                ),
+            ],
+            final_estimator=XGBClassifier(
+                n_estimators=config.STACK_META_ESTIMATORS,
+                max_depth=config.STACK_META_MAX_DEPTH,
+                learning_rate=config.STACK_META_LEARNING_RATE,
+                scale_pos_weight=resolve_scale_pos_weight(config, fit_labels),
+                random_state=config.RANDOM_STATE,
+                eval_metric="logloss",
+                tree_method="hist",
+                n_jobs=-1,
+            ),
+            cv=StratifiedKFold(
+                n_splits=config.STACK_CV_FOLDS,
+                shuffle=True,
+                random_state=config.RANDOM_STATE,
+            ),
+            n_jobs=None,
+        )
+    elif model_type == "svm":
+        # probability=True is required because every metric in this study is
+        # computed from predict_proba. It fits an internal Platt calibration by
+        # five-fold cross-validation, which is most of why this estimator is
+        # expensive enough to be kept out of the sweep -- see DEFAULT_ROSTER.
+        classifier = SVC(
+            C=config.SVM_C,
+            kernel=config.SVM_KERNEL,
+            gamma=config.SVM_GAMMA,
+            class_weight=config.CLASS_WEIGHT,
+            probability=True,
+            random_state=config.RANDOM_STATE,
         )
     elif model_type == "hist_gradient_boosting":
         classifier = HistGradientBoostingClassifier(

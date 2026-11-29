@@ -38,6 +38,9 @@ import numpy as np
 import pandas as pd
 
 from Ensemble.CFG import (
+    REFERENCE_MODELS,
+    reference_model,
+    reference_models_ready,
     CANONICAL_ENVIRONMENT,
     FEATURE_SET_LABELS,
     FEATURE_SETS,
@@ -59,6 +62,8 @@ MODEL_LABELS = {
     "mlp": "MLP",
     "knn": "KNN",
     "hist_gradient_boosting": "HGB",
+    "svm": "SVM",
+    "stacked_ensemble": "STACK",
 }
 
 #: Feature sets in the order the manuscript lists them.
@@ -448,6 +453,211 @@ def select_best_per_feature_set(
     return pd.DataFrame(chosen)
 
 
+def reference_table(
+    runs: pd.DataFrame,
+    metrics=None,
+    strict: bool = True,
+    leg: str = "internal",
+) -> pd.DataFrame:
+    """Each published set with the classifier its own paper used.
+
+    This is the architecture comparison: feature set and classifier together,
+    as published, against the proposed arm. It is a different question from the
+    one `internal_table` answers, and the two should be reported side by side.
+
+    Why both. Sweeping seven classifiers over someone else's feature set and
+    reporting the best gives that set a search it never had, which flatters it;
+    pinning it to one classifier removes a search the proposed arm still
+    enjoys, which flatters us. Neither table is the honest one on its own. On
+    this data the difference is large: FS-1 scores 0.6646 under XGBoost and
+    0.6330 under random forest, and XGBoost is not among the six classifiers
+    its paper compared.
+
+    No new runs are needed as long as every reference classifier is in
+    MODEL_TYPES, because the row already exists in the sweep.
+    """
+    if leg not in ("internal", "external"):
+        raise ValueError("leg must be 'internal' or 'external'.")
+    check_comparable(runs, strict=strict)
+    keys = _metric_keys(runs, metrics)
+
+    # Only the sets this caller actually holds runs for: a per-comparison
+    # notebook passes its own runs, and a set it never ran is not its problem.
+    present = set(runs["feature_set"])
+    ready = [name for name in reference_models_ready() if name in present]
+    unset = [
+        name for name in REFERENCE_MODELS
+        if name in present and REFERENCE_MODELS[name] is None
+    ]
+    if not ready:
+        raise ValueError(
+            "no reference classifier is known for the sets in these runs "
+            f"({sorted(present)}), so this table cannot be built. Fill "
+            f"REFERENCE_MODELS in Ensemble.CFG for {unset or sorted(present)}."
+        )
+    missing = unset
+
+    rows = []
+    for feature_set in ready:
+        model_type = reference_model(feature_set)
+        match = runs.loc[
+            (runs["feature_set"] == feature_set)
+            & (runs["model_type"] == model_type)
+        ]
+        if match.empty:
+            raise ValueError(
+                f"{feature_set} has no run with its reference classifier "
+                f"{model_type!r}. Run that pair before building this table."
+            )
+        run = match.iloc[0]
+        row = {
+            "Feature Set": run["feature_set_label"],
+            "Model (as published)": MODEL_LABELS.get(model_type, model_type),
+            "Columns": run["columns"],
+        }
+        for key in keys:
+            if leg == "internal":
+                row[METRIC_LABELS[key]] = run[f"internal_cell_{key}"]
+            else:
+                row[METRIC_LABELS[key]] = f"{run[f'external_{key}']:.4f}"
+        if leg == "internal":
+            row["Per-protein ROC"] = f"{run['internal_per_protein_roc_auc']:.4f}"
+            best = runs.loc[runs["feature_set"] == feature_set]
+            best_mean = float(best["internal_mean_roc_auc"].max())
+            row["Best of our roster"] = f"{best_mean:.4f}"
+            row["Cost of pinning"] = (
+                f"{run['internal_mean_roc_auc'] - best_mean:+.4f}"
+            )
+        rows.append(row)
+    frame = pd.DataFrame(rows)
+    frame.attrs["unset_reference_models"] = missing
+    frame.attrs["leg"] = leg
+    return frame
+
+
+def headline_table(
+    runs: pd.DataFrame,
+    ensembles: pd.DataFrame | None = None,
+    metric: str = "roc_auc",
+    strict: bool = True,
+) -> pd.DataFrame:
+    """The manuscript's main comparison, on one protocol.
+
+    Three kinds of row, measured on the same folds, with the same imbalance
+    correction and the same threshold:
+
+    * each published method **as published** -- its own feature set and its own
+      paper's classifier, with nothing chosen here;
+    * the proposed arm's best single model;
+    * the proposed disjoint-feature ensemble.
+
+    What the table is careful about is that these rows did not cost the same
+    to find. A published row is one configuration, fixed by its paper before
+    this study began: no search at all. The proposed single model is the
+    maximum over every combination times every classifier. The ensemble is the
+    maximum over the declared partitions times the voting rules. A maximum
+    over more noisy estimates sits higher, so the `Searched` column states how
+    many configurations stand behind each row and no row can be read without
+    it.
+
+    `ensembles` is the frame `Ensemble.ensemble.select_ensembles` produced,
+    read back from `ensemble_internal.csv`. Omitting it leaves the ensemble
+    rows out rather than failing, because the single-model comparison stands
+    on its own.
+    """
+    check_comparable(runs, strict=strict)
+    column = f"internal_mean_{metric}"
+    cell = f"internal_cell_{metric}"
+    if column not in runs.columns:
+        raise ValueError(f"runs carry no {column}; is {metric!r} a real metric?")
+
+    rows = []
+
+    # ---- the published methods, as published ----------------------------
+    for feature_set in reference_models_ready():
+        model_type = reference_model(feature_set)
+        match = runs.loc[
+            (runs["feature_set"] == feature_set)
+            & (runs["model_type"] == model_type)
+        ]
+        if match.empty:
+            continue
+        run = match.iloc[0]
+        rows.append({
+            "Method": run["feature_set_label"],
+            "Kind": "published",
+            "Configuration": MODEL_LABELS.get(model_type, model_type),
+            "Columns": int(run["columns"]),
+            "Internal ROC AUC": run[cell],
+            "Per-protein ROC": f"{run['internal_per_protein_roc_auc']:.4f}",
+            "External ROC AUC": (
+                f"{run[f'external_{metric}']:.4f}"
+                if run.get("has_external") else "-"
+            ),
+            "Searched": 1,
+            "_sort": float(run[column]),
+        })
+
+    # ---- the proposed arm's best single model ---------------------------
+    proposed = runs.loc[runs["feature_set"] == "proposed"]
+    if not proposed.empty:
+        best = proposed.loc[proposed[column].idxmax()]
+        rows.append({
+            "Method": "Proposed, single model",
+            "Kind": "proposed",
+            "Configuration": (
+                f"{best['groups']} / "
+                f"{MODEL_LABELS.get(best['model_type'], best['model_type'])}"
+            ),
+            "Columns": int(best["columns"]),
+            "Internal ROC AUC": best[cell],
+            "Per-protein ROC": f"{best['internal_per_protein_roc_auc']:.4f}",
+            "External ROC AUC": (
+                f"{best[f'external_{metric}']:.4f}"
+                if best.get("has_external") else "-"
+            ),
+            "Searched": int(len(proposed)),
+            "_sort": float(best[column]),
+        })
+
+    # ---- the proposed disjoint ensemble ---------------------------------
+    if ensembles is not None and not ensembles.empty:
+        admitted = ensembles.loc[ensembles["admitted"]]
+        pick = (admitted if not admitted.empty else ensembles)
+        best = pick.loc[pick[f"mean_{metric}"].idxmax()]
+        rows.append({
+            "Method": "Proposed, disjoint ensemble",
+            "Kind": "proposed",
+            "Configuration": (
+                f"{best['partition']}: {best['members']} / {best['voting']}"
+            ),
+            "Columns": int(best["columns"]),
+            "Internal ROC AUC": best[f"cell_{metric}"],
+            "Per-protein ROC": f"{best['per_protein_mean']:.4f}",
+            "External ROC AUC": "-",
+            "Searched": int(len(ensembles)),
+            "_sort": float(best[f"mean_{metric}"]),
+        })
+        if admitted.empty:
+            rows[-1]["Method"] += " (not admitted)"
+
+    if not rows:
+        raise ValueError("nothing to compare: no reference row and no proposed run.")
+    frame = pd.DataFrame(rows).sort_values("_sort", ascending=False)
+    frame = frame.drop(columns=["_sort"]).reset_index(drop=True)
+    frame.attrs["unset_reference_models"] = [
+        name for name, model in REFERENCE_MODELS.items() if model is None
+    ]
+    frame.attrs["missing_reference_rows"] = [
+        name for name in reference_models_ready()
+        if runs.loc[
+            (runs["feature_set"] == name)
+            & (runs["model_type"] == reference_model(name))
+        ].empty
+    ]
+    return frame
+
+
 def render(frame: pd.DataFrame, separator: str = "\t") -> str:
     """The table as text, for pasting into the manuscript."""
     columns = list(frame.columns)
@@ -477,6 +687,21 @@ def write_tables(
         external = external_table(runs, metrics=metrics, strict=strict)
         path = destination / "external_table.tsv"
         path.write_text(render(external), encoding="utf-8")
+        written.append(path)
+
+    ensembles = None
+    candidate = destination.parent / "proposed" / "ensemble_internal.csv"
+    for path in (destination / "ensemble_internal.csv", candidate):
+        if path.is_file():
+            ensembles = pd.read_csv(path)
+            break
+    try:
+        headline = headline_table(runs, ensembles, strict=strict)
+    except ValueError as problem:
+        print(f"  no headline table: {problem}")
+    else:
+        path = destination / "headline_table.tsv"
+        path.write_text(render(headline), encoding="utf-8")
         written.append(path)
 
     selection = select_best_per_feature_set(runs)
