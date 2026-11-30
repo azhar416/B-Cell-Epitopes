@@ -404,6 +404,92 @@ def select_ensembles(
     return pd.DataFrame(rows)
 
 
+def across_classifiers(
+    library: pd.DataFrame,
+    vectors: VectorStore,
+    labels,
+    folds,
+    index_of: dict,
+    usable_proteins,
+    *,
+    partitions,
+    classifiers,
+    rules=VOTING_RULES,
+    threshold: float = 0.5,
+    alpha: float = 0.05,
+) -> pd.DataFrame:
+    """The whole partition comparison, repeated once per classifier.
+
+    `select_ensembles` in its pooled mode gives one answer per partition: the
+    best classifier for each member, chosen from the library. That answers
+    "can this split be made to work", which is not the question that decides
+    whether the method is worth using. For that the classifier has to be held
+    fixed and the comparison repeated, so that "the ensemble beat its best
+    member" can be counted across classifiers instead of observed once.
+
+    Every row is the same three admission tests applied with one classifier
+    for every member, so a partition that only wins under one classifier is
+    visible as exactly that. No model is fitted: the library already holds
+    every (space, classifier, candidate) vector, so this is arithmetic.
+    """
+    frames = []
+    for model_type in classifiers:
+        available = set(
+            library.loc[library["model_type"] == model_type, "space"]
+        )
+        missing = set(required_spaces()) - available
+        if missing:
+            raise ValueError(
+                f"the library has no {model_type!r} vectors for "
+                f"{sorted(missing)}, so it cannot be held fixed."
+            )
+        frame = select_ensembles(
+            library, vectors, labels, folds, index_of, usable_proteins,
+            partitions=partitions, modes=("fixed",), rules=rules,
+            fixed_model=model_type, threshold=threshold, alpha=alpha,
+        )
+        frame.insert(0, "classifier", model_type)
+        frames.append(frame)
+    if not frames:
+        raise ValueError("no classifier was given to hold fixed.")
+    return pd.concat(frames, ignore_index=True)
+
+
+def consistency(across: pd.DataFrame, metric: str = "roc_auc") -> pd.DataFrame:
+    """How often each partition helps, counted over the classifiers.
+
+    One row per (partition, voting rule) with the number of classifiers in
+    which the ensemble cleared its best member by one standard error, beat the
+    union baseline, won the per-protein test, and passed all three. A method
+    worth using wins in most of them; a method that wins in one is a result
+    about that classifier, not about the method.
+    """
+    column = f"mean_{metric}"
+    if column not in across.columns:
+        raise ValueError(f"these rows carry no {column}.")
+    rows = []
+    for (partition, rule), group in across.groupby(["partition", "voting"]):
+        gain = group[column] - group["best_member_mean"]
+        rows.append({
+            "partition": partition,
+            "members": group["members"].iloc[0],
+            "voting": rule,
+            "classifiers": len(group),
+            "beats best member": int(group["beats_best_member_by_one_se"].sum()),
+            "beats union": int(group["beats_the_union_baseline"].sum()),
+            "wins per-protein": int(group["wins_the_per_protein_test"].sum()),
+            "admitted": int(group["admitted"].sum()),
+            "median gain": round(float(gain.median()), 4),
+            "best gain": round(float(gain.max()), 4),
+            "worst gain": round(float(gain.min()), 4),
+            "gain positive in": int((gain > 0).sum()),
+        })
+    table = pd.DataFrame(rows)
+    return table.sort_values(
+        ["admitted", "gain positive in", "median gain"], ascending=False
+    ).reset_index(drop=True)
+
+
 def optimism(selected: pd.DataFrame) -> pd.DataFrame:
     """pooled minus nested, per partition and voting rule.
 

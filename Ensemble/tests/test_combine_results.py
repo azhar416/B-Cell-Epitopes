@@ -405,13 +405,42 @@ class SummaryTests(unittest.TestCase):
     def test_a_view_a_method_never_ran_is_absent_not_blank(self):
         with TemporaryDirectory() as directory:
             table = self._summary(directory)
-        ensemble = table.loc[table["Arm"] == "ensemble"]
+        ensemble = table.loc[table["Type"].str.contains("ensemble")]
         self.assertNotIn("ungrouped 80/20, internal", set(ensemble["View"]))
+
+    def test_provenance_and_model_type_are_separate_columns(self):
+        """Jain's published method is itself an ensemble; one column hid that."""
+        with TemporaryDirectory() as directory:
+            table = self._summary(directory)
+        self.assertIn("Source", table.columns)
+        self.assertIn("Type", table.columns)
+        self.assertTrue(set(table["Source"]) <= {"published", "proposed"})
+
+    def test_a_published_stacking_method_is_marked_as_an_ensemble(self):
+        from Ensemble.CFG import REFERENCE_MODELS
+        from Ensemble.combine_results import ENSEMBLE_MODELS
+        self.assertIn("stacked_ensemble", ENSEMBLE_MODELS)
+        with TemporaryDirectory() as directory:
+            root = Path(build_tree(directory))
+            original = dict(REFERENCE_MODELS)
+            for key in REFERENCE_MODELS:
+                REFERENCE_MODELS[key] = None
+            REFERENCE_MODELS["perbandingan_1"] = "stacked_ensemble"
+            stacked = INTERNAL.copy()
+            stacked["Model"] = "STACK"
+            stacked.to_csv(root / "FS1" / "internal_table.tsv",
+                           sep="	", index=False)
+            try:
+                table = summary(root, verbose=False)
+            finally:
+                REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
+        row = table.loc[table["Source"] == "published"].iloc[0]
+        self.assertEqual(row["Type"], "stacking ensemble")
 
     def test_the_ensemble_carries_its_admission_verdict(self):
         with TemporaryDirectory() as directory:
             table = self._summary(directory)
-        ensemble = table.loc[table["Arm"] == "ensemble"]
+        ensemble = table.loc[table["Type"].str.contains("ensemble")]
         self.assertTrue(ensemble["Note"].str.contains("not admitted").all())
 
     def test_methods_are_ordered_by_the_cross_validated_figure(self):

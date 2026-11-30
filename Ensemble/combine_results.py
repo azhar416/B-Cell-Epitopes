@@ -313,6 +313,22 @@ def _cell(row) -> str:
     return f"{row['value']:.4f} +/- {row['sd']:.4f}"
 
 
+#: How each reference classifier combines models, where it does.
+#:
+#: `Source` and `Type` are two different questions and collapsing them hides a
+#: comparison: Jain et al. 2021's published method is itself an ensemble -- a
+#: stack of gradient boosting and random forest under an XGBoost meta-learner
+#: -- so the study holds two ensembles, one published and one proposed, and
+#: they belong side by side.
+#:
+#: Note the narrower sense of the word here. A random forest is an ensemble of
+#: trees, and so is XGBoost; what this column marks is a model that combines
+#: several *distinct* fitted models, which is the thing the proposed arm is
+#: testing.
+ENSEMBLE_MODELS = {
+    "stacked_ensemble": "stacking ensemble",
+}
+
 #: What each (protocol, leg) pair is called in the readable table.
 VIEWS = (
     ("grouped-cv", "internal", "grouped CV, internal"),
@@ -355,7 +371,8 @@ def summary(root, verbose: bool = True) -> pd.DataFrame:
                 continue
             rows.append({
                 "Method": method["name"],
-                "Arm": method["arm"],
+                "Source": method["source"],
+                "Type": method["type"],
                 "Configuration": method["configuration"],
                 "Columns": method["columns"],
                 "View": view,
@@ -391,7 +408,11 @@ def _methods(frame) -> list[dict]:
         if anchor is None:
             continue
         found.append({
-            "name": f"{_cite(name)} (as published)", "arm": "published",
+            "name": f"{_cite(name)} (as published)",
+            "source": "published",
+            "type": ENSEMBLE_MODELS.get(
+                REFERENCE_MODELS[feature_set], "single model"
+            ),
             "configuration": model, "columns": int(anchor["columns"]),
             "keys": keys, "note": "", "sort": float(anchor["value"]),
         })
@@ -403,7 +424,8 @@ def _methods(frame) -> list[dict]:
     if not proposed.empty:
         best = proposed.loc[proposed["value"].idxmax()]
         found.append({
-            "name": "Proposed, single model", "arm": "proposed",
+            "name": "Proposed, single model",
+            "source": "proposed", "type": "single model",
             "configuration": f"{best['configuration']} / {best['model']}",
             "columns": int(best["columns"]),
             "keys": {"feature_set": best["feature_set"],
@@ -420,7 +442,8 @@ def _methods(frame) -> list[dict]:
     if not ensemble.empty:
         best = ensemble.loc[ensemble["value"].idxmax()]
         found.append({
-            "name": "Proposed, disjoint ensemble", "arm": "ensemble",
+            "name": "Proposed, disjoint ensemble",
+            "source": "proposed", "type": "disjoint-feature ensemble",
             "configuration": best["configuration"],
             "columns": int(best["columns"]),
             "keys": {"feature_set": best["feature_set"],

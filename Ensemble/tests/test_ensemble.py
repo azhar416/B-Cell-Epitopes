@@ -22,6 +22,8 @@ from Ensemble.CFG import CFG
 from Ensemble.dataset import group_index, make_folds
 from Ensemble.ensemble import (
     VectorStore,
+    across_classifiers,
+    consistency,
     combine,
     expected_spaces,
     external_configuration,
@@ -421,6 +423,80 @@ class AdmissionTests(unittest.TestCase):
             table["pooled - nested"].to_numpy(),
             (table["pooled"] - table["nested"]).to_numpy(),
         )
+
+
+class AcrossClassifiersTests(AdmissionTests):
+    """Does a partition help generally, or only under one classifier?"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.across = across_classifiers(
+            cls.library, cls.vectors, cls.labels, cls.folds,
+            cls.index_of, cls.usable,
+            partitions=("P1", "P5"), classifiers=("a_model", "b_model"),
+        )
+
+    def test_one_block_of_rows_per_classifier(self):
+        self.assertEqual(sorted(self.across["classifier"].unique()),
+                         ["a_model", "b_model"])
+        self.assertEqual(len(self.across), 2 * 2 * 2)  # classifiers x parts x rules
+
+    def test_every_row_used_only_its_own_classifier(self):
+        """Held fixed means held fixed: no member may pick another."""
+        import json as _json
+        for _, row in self.across.iterrows():
+            chosen = _json.loads(row["classifiers"])
+            with self.subTest(partition=row["partition"],
+                              classifier=row["classifier"]):
+                for members in chosen.values():
+                    self.assertEqual(members, [row["classifier"]])
+
+    def test_a_classifier_absent_from_the_library_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            across_classifiers(
+                self.library, self.vectors, self.labels, self.folds,
+                self.index_of, self.usable,
+                partitions=("P1",), classifiers=("not_in_the_library",),
+            )
+        self.assertIn("not_in_the_library", str(caught.exception))
+
+    def test_no_classifier_at_all_is_refused(self):
+        with self.assertRaises(ValueError):
+            across_classifiers(
+                self.library, self.vectors, self.labels, self.folds,
+                self.index_of, self.usable,
+                partitions=("P1",), classifiers=(),
+            )
+
+    def test_consistency_counts_one_row_per_partition_and_rule(self):
+        table = consistency(self.across)
+        self.assertEqual(len(table), 2 * 2)
+        self.assertTrue((table["classifiers"] == 2).all())
+
+    def test_the_counts_cannot_exceed_the_classifiers_tried(self):
+        table = consistency(self.across)
+        for column in ("beats best member", "beats union",
+                       "wins per-protein", "admitted", "gain positive in"):
+            with self.subTest(column=column):
+                self.assertTrue((table[column] <= table["classifiers"]).all())
+                self.assertTrue((table[column] >= 0).all())
+
+    def test_admitted_never_exceeds_the_narrowest_of_the_three(self):
+        table = consistency(self.across)
+        narrowest = table[
+            ["beats best member", "beats union", "wins per-protein"]
+        ].min(axis=1)
+        self.assertTrue((table["admitted"] <= narrowest).all())
+
+    def test_the_gain_range_brackets_its_median(self):
+        table = consistency(self.across)
+        self.assertTrue((table["worst gain"] <= table["median gain"]).all())
+        self.assertTrue((table["median gain"] <= table["best gain"]).all())
+
+    def test_a_metric_the_rows_do_not_carry_is_refused(self):
+        with self.assertRaises(ValueError):
+            consistency(self.across, metric="telepathy")
 
 
 class ExternalLegTests(unittest.TestCase):
