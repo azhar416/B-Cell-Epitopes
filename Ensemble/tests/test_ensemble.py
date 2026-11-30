@@ -386,6 +386,27 @@ class AdmissionTests(unittest.TestCase):
         self.assertTrue(self.selected["union_mean"].notna().all())
         self.assertTrue((self.selected["proteins_compared"] > 0).all())
 
+    def test_every_manuscript_metric_is_computed_not_only_the_one_selected_on(self):
+        """Selection ranks on ROC-AUC; the table reports seven metrics.
+
+        The external leg always carried all seven, so a table with seven on
+        one side and one on the other could not be read across.
+        """
+        from Ensemble.evaluation import METRIC_KEYS
+        for key in METRIC_KEYS:
+            with self.subTest(metric=key):
+                self.assertIn(f"mean_{key}", self.selected.columns)
+                self.assertIn(f"std_{key}", self.selected.columns)
+                self.assertIn(f"cell_{key}", self.selected.columns)
+
+    def test_every_metric_cell_carries_a_spread(self):
+        from Ensemble.evaluation import METRIC_KEYS
+        for key in METRIC_KEYS:
+            with self.subTest(metric=key):
+                self.assertTrue(
+                    self.selected[f"cell_{key}"].str.contains(r"\+/-").all()
+                )
+
     def test_the_cell_is_mean_plus_minus_sd(self):
         self.assertTrue(self.selected["cell_roc_auc"].str.contains(r"\+/-").all())
 

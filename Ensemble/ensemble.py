@@ -66,6 +66,7 @@ from Ensemble.partitions import (
     union_groups,
 )
 from Ensemble.train import fold_scores
+from Ensemble.evaluation import per_fold_metrics
 
 SELECTION_MODES = ("fixed", "pooled", "nested")
 VOTING_RULES = ("soft", "rank")
@@ -350,11 +351,27 @@ def select_ensembles(
                 beats_member = bool(mean > best_mean + best_se)
                 beats_union = bool(mean > union_mean)
                 wins_proteins = bool(paired.pvalue < alpha and delta > 0)
+                # Every metric the manuscript reports, not only the one
+                # selection ranks on. The ensemble's external leg already
+                # carries all seven, and a table that has them on one side and
+                # not the other cannot be read across.
+                per_fold = per_fold_metrics(
+                    labels, scored_vector, folds, threshold
+                )
+                all_metrics = {}
+                for key in METRIC_KEYS:
+                    values = [entry[key] for entry in per_fold]
+                    metric_mean, metric_sd = mean_and_std(values)
+                    all_metrics[f"mean_{key}"] = metric_mean
+                    all_metrics[f"std_{key}"] = metric_sd
+                    all_metrics[f"cell_{key}"] = format_mean_std(values)
+
                 rows.append({
                     "partition": partition,
                     "members": " + ".join(members),
                     "mode": mode,
                     "voting": rule,
+                    **all_metrics,
                     "columns": sum(
                         GROUP_WIDTHS[group] for group in union_groups(partition)
                     ),
