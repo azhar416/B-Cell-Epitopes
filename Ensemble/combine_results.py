@@ -160,17 +160,30 @@ def _rows(frame, *, protocol, arm, leg, note_column="Note"):
     return out
 
 
-def _ensemble_rows(internal, external):
+def _passed(record) -> bool:
+    """Whether all three checks held.
+
+    `passes_all_three` is the current column. Artifacts written before the
+    rename carry `admitted`, so both are accepted and neither is required:
+    a table with neither simply reports nothing about the checks.
+    """
+    for column in ("passes_all_three", "admitted"):
+        if column in record and not pd.isna(record[column]):
+            return bool(record[column])
+    return False
+
+
+def _ensemble_rows(internal, external, *, protocol="grouped-cv"):
     """The ensemble arm, whose tables carry their own column names."""
     out = []
     for _, record in internal.iterrows():
         common = {
-            "protocol": "grouped-cv", "arm": "ensemble",
+            "protocol": protocol, "arm": "ensemble",
             "feature_set": "Proposed",
             "configuration": f"{record['partition']}: {record['members']} "
                              f"({record['voting']})",
             "model": record["partition"], "columns": int(record["columns"]),
-            "note": "" if record.get("admitted") else "not admitted",
+            "note": "" if _passed(record) else "did not pass all three checks",
         }
         # Every metric the selection stored. Older files carry only
         # `cell_roc_auc`, because `select_ensembles` used to compute the one
@@ -191,17 +204,17 @@ def _ensemble_rows(internal, external):
     if external is None:
         return out
     names = {f"external_{key}": label for key, label in KEY_TO_LABEL.items()}
-    admitted = {
-        (r["partition"], r["voting"]): bool(r.get("admitted"))
+    passed = {
+        (r["partition"], r["voting"]): _passed(r)
         for _, r in internal.iterrows()
     }
     for _, record in external.iterrows():
         key = (record["partition"], record["voting"])
-        note = [] if admitted.get(key, False) else ["not admitted"]
+        note = [] if passed.get(key, False) else ["did not pass all three checks"]
         if record.get("degenerate"):
             note.append("degenerate at this threshold")
         common = {
-            "protocol": "grouped-cv", "arm": "ensemble",
+            "protocol": protocol, "arm": "ensemble",
             "feature_set": "Proposed",
             "configuration": f"{record['partition']}: {record['members']} "
                              f"({record['voting']})",
@@ -260,7 +273,8 @@ def combine(root, verbose: bool = True) -> pd.DataFrame:
         ensemble_internal = _read(directory / "ensemble_internal.csv")
         if ensemble_internal is not None:
             rows += _ensemble_rows(
-                ensemble_internal, _read(directory / "ensemble_external.csv")
+                ensemble_internal, _read(directory / "ensemble_external.csv"),
+                protocol=protocol,
             )
             sources.append(f"{name}/ensemble ({len(ensemble_internal)})")
 

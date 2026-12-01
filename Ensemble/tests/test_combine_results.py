@@ -65,7 +65,14 @@ ENSEMBLE_EXTERNAL = pd.DataFrame([
 ])
 
 
-def build_tree(root, *, leak=True, ensemble=True):
+LEAK_ENSEMBLE_INTERNAL = pd.DataFrame([
+    {"partition": "P6", "members": "PLP + AAC+FLANK", "voting": "soft",
+     "mode": "holdout", "columns": 72, "cell_roc_auc": "0.9311",
+     "per_protein_mean": 0.8042, "passes_all_three": True},
+])
+
+
+def build_tree(root, *, leak=True, ensemble=True, leak_ensemble=False):
     root = Path(root)
     (root / "FS1").mkdir(parents=True)
     INTERNAL.to_csv(root / "FS1" / "internal_table.tsv", sep="\t", index=False)
@@ -73,6 +80,10 @@ def build_tree(root, *, leak=True, ensemble=True):
     if leak:
         (root / "Leak").mkdir()
         HOLDOUT.to_csv(root / "Leak" / "holdout_internal.csv", index=False)
+        if leak_ensemble:
+            LEAK_ENSEMBLE_INTERNAL.to_csv(
+                root / "Leak" / "ensemble_internal.csv", index=False
+            )
     if ensemble:
         (root / "proposed").mkdir()
         ENSEMBLE_INTERNAL.to_csv(
@@ -276,11 +287,13 @@ class CombineTests(unittest.TestCase):
         ])
         self.assertEqual(present, {"ROC AUC", "Per-protein ROC"})
 
-    def test_the_ensemble_rows_carry_their_admission_verdict(self):
+    def test_the_ensemble_rows_carry_the_verdict_from_the_legacy_column(self):
         with TemporaryDirectory() as directory:
             frame = combine(build_tree(directory), verbose=False)
         ensemble = frame.loc[frame["arm"] == "ensemble"]
-        self.assertTrue(ensemble["note"].str.contains("not admitted").all())
+        self.assertTrue(
+            ensemble["note"].str.contains("did not pass all three").all()
+        )
         self.assertIn("P6", ensemble["configuration"].iloc[0])
 
     def test_the_external_note_survives(self):
@@ -304,6 +317,60 @@ class CombineTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             frame = combine(build_tree(directory), verbose=False)
         self.assertFalse(frame["value"].isna().any())
+
+
+class LeakyEnsembleTests(unittest.TestCase):
+    """The ensemble exists in both arms, and the two must not merge.
+
+    `_ensemble_rows` used to hardcode the protocol, so an ensemble table found
+    under Leak/ was filed as grouped-cv -- which would have put a leaky number
+    and a grouped number in the same cell of the comparison with nothing to
+    tell them apart.
+    """
+
+    def setUp(self):
+        self._directory = TemporaryDirectory()
+        root = Path(self._directory.name)
+        build_tree(root, leak_ensemble=True)
+        self.frame = combine(root, verbose=False)
+
+    def tearDown(self):
+        self._directory.cleanup()
+
+    def test_the_leaky_ensemble_is_filed_under_the_leaky_protocol(self):
+        ensemble = self.frame.loc[self.frame["arm"] == "ensemble"]
+        protocols = set(ensemble["protocol"])
+        self.assertIn("holdout", protocols)
+        self.assertIn("grouped-cv", protocols)
+
+    def test_the_same_partition_appears_once_per_protocol(self):
+        rows = self.frame.loc[
+            (self.frame["arm"] == "ensemble")
+            & (self.frame["metric"] == "ROC AUC")
+            & (self.frame["configuration"].str.startswith("P6"))
+        ]
+        self.assertEqual(
+            dict(zip(rows["protocol"], rows["value"])),
+            {"grouped-cv": 0.6704, "holdout": 0.9311},
+        )
+
+    def test_a_passing_ensemble_carries_no_failure_note(self):
+        leaky = self.frame.loc[
+            (self.frame["arm"] == "ensemble")
+            & (self.frame["protocol"] == "holdout")
+        ]
+        self.assertTrue((leaky["note"] == "").all())
+
+    def test_the_new_verdict_column_is_read(self):
+        # The leaky fixture sets `passes_all_three`, the grouped one the old
+        # `admitted`. Both have to be understood, or one arm loses its note.
+        grouped = self.frame.loc[
+            (self.frame["arm"] == "ensemble")
+            & (self.frame["protocol"] == "grouped-cv")
+        ]
+        self.assertTrue(
+            grouped["note"].str.contains("did not pass all three").all()
+        )
 
 
 class WriteTests(unittest.TestCase):
@@ -437,11 +504,13 @@ class SummaryTests(unittest.TestCase):
         row = table.loc[table["Source"] == "published"].iloc[0]
         self.assertEqual(row["Type"], "stacking ensemble")
 
-    def test_the_ensemble_carries_its_admission_verdict(self):
+    def test_the_ensemble_carries_the_verdict_from_the_legacy_column(self):
         with TemporaryDirectory() as directory:
             table = self._summary(directory)
         ensemble = table.loc[table["Type"].str.contains("ensemble")]
-        self.assertTrue(ensemble["Note"].str.contains("not admitted").all())
+        self.assertTrue(
+            ensemble["Note"].str.contains("did not pass all three").all()
+        )
 
     def test_methods_are_ordered_by_the_cross_validated_figure(self):
         with TemporaryDirectory() as directory:

@@ -1,7 +1,7 @@
 """The ensemble selection, held as tests rather than trusted in a notebook.
 
 Three claims carry the arm. That the nested mode never reads a fold it was
-chosen on, which is what makes it admissible. That the three admission tests
+chosen on, which is what makes it sound. That the three checks
 are all required, so a partition cannot be reported for passing one. And that
 a library built on different folds is refused outright, because averaging
 vectors from different splits produces a number that looks fine and means
@@ -358,10 +358,10 @@ class AdmissionTests(unittest.TestCase):
     def test_one_row_per_partition_mode_and_rule(self):
         self.assertEqual(len(self.selected), 2 * 3 * 2)
 
-    def test_every_admission_column_is_present_and_boolean(self):
+    def test_every_check_column_is_present_and_boolean(self):
         for column in ("beats_best_member_by_one_se",
                        "beats_the_union_baseline",
-                       "wins_the_per_protein_test", "admitted"):
+                       "wins_the_per_protein_test", "passes_all_three"):
             with self.subTest(column=column):
                 self.assertIn(column, self.selected.columns)
                 self.assertTrue(
@@ -370,19 +370,19 @@ class AdmissionTests(unittest.TestCase):
                     ).all()
                 )
 
-    def test_admitted_is_the_conjunction_of_the_three(self):
+    def test_passes_all_three_is_the_conjunction_of_the_three(self):
         expected = (
             self.selected["beats_best_member_by_one_se"]
             & self.selected["beats_the_union_baseline"]
             & self.selected["wins_the_per_protein_test"]
         )
         pd.testing.assert_series_equal(
-            self.selected["admitted"], expected, check_names=False
+            self.selected["passes_all_three"], expected, check_names=False
         )
 
-    def test_random_vectors_are_not_admitted(self):
+    def test_random_vectors_pass_nothing(self):
         """The library here is noise, so nothing should pass all three."""
-        self.assertFalse(bool(self.selected["admitted"].any()))
+        self.assertFalse(bool(self.selected["passes_all_three"].any()))
 
     def test_the_union_baseline_is_recorded_for_every_row(self):
         self.assertTrue(self.selected["union_mean"].notna().all())
@@ -477,17 +477,18 @@ class AcrossClassifiersTests(AdmissionTests):
     def test_the_counts_cannot_exceed_the_classifiers_tried(self):
         table = consistency(self.across)
         for column in ("beats best member", "beats union",
-                       "wins per-protein", "admitted", "gain positive in"):
+                       "wins per-protein", "passes all three",
+                       "gain positive in"):
             with self.subTest(column=column):
                 self.assertTrue((table[column] <= table["classifiers"]).all())
                 self.assertTrue((table[column] >= 0).all())
 
-    def test_admitted_never_exceeds_the_narrowest_of_the_three(self):
+    def test_the_conjunction_never_exceeds_the_narrowest_of_the_three(self):
         table = consistency(self.across)
         narrowest = table[
             ["beats best member", "beats union", "wins per-protein"]
         ].min(axis=1)
-        self.assertTrue((table["admitted"] <= narrowest).all())
+        self.assertTrue((table["passes all three"] <= narrowest).all())
 
     def test_the_gain_range_brackets_its_median(self):
         table = consistency(self.across)

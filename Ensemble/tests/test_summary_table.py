@@ -280,10 +280,10 @@ class HeadlineTableTests(TableTests):
         return pd.DataFrame([
             {"partition": "P1", "members": "PL + AAC", "voting": "soft",
              "columns": 25, "mean_roc_auc": 0.80, "cell_roc_auc": "0.8000 +/- 0.01",
-             "per_protein_mean": 0.61, "admitted": False},
+             "per_protein_mean": 0.61, "passes_all_three": False},
             {"partition": "P3", "members": "PL + AAC+FLANK", "voting": "rank",
              "columns": 67, "mean_roc_auc": 0.70, "cell_roc_auc": "0.7000 +/- 0.02",
-             "per_protein_mean": 0.60, "admitted": False},
+             "per_protein_mean": 0.60, "passes_all_three": False},
         ])
 
     def _with_reference(self, **models):
@@ -335,7 +335,7 @@ class HeadlineTableTests(TableTests):
         ]
         self.assertEqual(values, sorted(values, reverse=True))
 
-    def test_an_unadmitted_ensemble_is_labelled_as_such(self):
+    def test_an_ensemble_that_failed_a_check_is_labelled_as_such(self):
         original = self._with_reference(perbandingan_2="extra_trees")
         try:
             table = headline_table(self.runs, self._ensembles())
@@ -344,12 +344,12 @@ class HeadlineTableTests(TableTests):
         method = table.loc[
             table["Method"].str.startswith("Proposed, disjoint"), "Method"
         ].iloc[0]
-        self.assertIn("not admitted", method)
+        self.assertIn("did not pass all three checks", method)
 
-    def test_an_admitted_ensemble_is_preferred_over_a_higher_unadmitted_one(self):
+    def test_a_passing_ensemble_is_preferred_over_a_higher_failing_one(self):
         """Admission comes first; the raw maximum does not win by itself."""
         ensembles = self._ensembles()
-        ensembles.loc[1, "admitted"] = True          # the 0.70 row
+        ensembles.loc[1, "passes_all_three"] = True  # the 0.70 row
         original = self._with_reference(perbandingan_2="extra_trees")
         try:
             table = headline_table(self.runs, ensembles)
@@ -357,7 +357,7 @@ class HeadlineTableTests(TableTests):
             REFERENCE_MODELS.clear(); REFERENCE_MODELS.update(original)
         row = table.loc[table["Method"].str.startswith("Proposed, disjoint")].iloc[0]
         self.assertIn("P3", row["Configuration"])
-        self.assertNotIn("not admitted", row["Method"])
+        self.assertNotIn("did not pass", row["Method"])
 
     def test_omitting_the_ensembles_leaves_them_out_rather_than_failing(self):
         original = self._with_reference(perbandingan_2="extra_trees")

@@ -622,8 +622,18 @@ def headline_table(
 
     # ---- the proposed disjoint ensemble ---------------------------------
     if ensembles is not None and not ensembles.empty:
-        admitted = ensembles.loc[ensembles["admitted"]]
-        pick = (admitted if not admitted.empty else ensembles)
+        # `passes_all_three` is the current column; files written before the
+        # rename carry `admitted`. Neither is required.
+        verdict_column = next(
+            (name for name in ("passes_all_three", "admitted")
+             if name in ensembles.columns),
+            None,
+        )
+        passing = (
+            ensembles.loc[ensembles[verdict_column].astype(bool)]
+            if verdict_column else ensembles.iloc[0:0]
+        )
+        pick = (passing if not passing.empty else ensembles)
         best = pick.loc[pick[f"mean_{metric}"].idxmax()]
         rows.append({
             "Method": "Proposed, disjoint ensemble",
@@ -638,8 +648,8 @@ def headline_table(
             "Searched": int(len(ensembles)),
             "_sort": float(best[f"mean_{metric}"]),
         })
-        if admitted.empty:
-            rows[-1]["Method"] += " (not admitted)"
+        if passing.empty:
+            rows[-1]["Method"] += " (did not pass all three checks)"
 
     if not rows:
         raise ValueError("nothing to compare: no reference row and no proposed run.")

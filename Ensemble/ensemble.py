@@ -25,7 +25,7 @@ a reviewer may ask.
   8 candidates taken on the same out-of-fold rows that ranked them, and a
   maximum over noisy estimates sits above the truth even when every candidate
   is equally good. What stands between that and reporting noise is the three-part
-  admission test in `select_ensembles`, not the selection mode.
+  check in `select_ensembles`, not the selection mode.
 * `fixed` -- one classifier held constant, its candidate still ranked on all
   folds. Pooled selection over 8 options instead of 40, so it isolates the
   price of the larger search.
@@ -282,9 +282,9 @@ def select_ensembles(
     threshold: float = 0.5,
     alpha: float = 0.05,
 ) -> pd.DataFrame:
-    """Every partition, mode and voting rule, with the admission tests applied.
+    """Every partition, mode and voting rule, with the three checks applied.
 
-    A partition is admitted only when all three hold:
+    A partition counts only when all three hold:
 
     1. it clears the best member's mean by one standard error of that member's
        own fold scores, so a gain the size of the noise does not count;
@@ -296,7 +296,9 @@ def select_ensembles(
        protein -- and not only pooled across proteins.
 
     Any one of the three alone can be passed by something uninteresting, which
-    is why all three are required and all three are reported.
+    is why all three are required and all three are reported. The conjunction
+    is `passes_all_three`; the three are kept beside it so a near miss stays
+    visible instead of collapsing into one False.
     """
     labels = np.asarray(labels).reshape(-1).astype(int)
     protein_index = {
@@ -390,7 +392,7 @@ def select_ensembles(
                     "beats_best_member_by_one_se": beats_member,
                     "beats_the_union_baseline": beats_union,
                     "wins_the_per_protein_test": wins_proteins,
-                    "admitted": bool(
+                    "passes_all_three": bool(
                         beats_member and beats_union and wins_proteins
                     ),
                     "classifiers": json.dumps({
@@ -427,7 +429,7 @@ def across_classifiers(
     fixed and the comparison repeated, so that "the ensemble beat its best
     member" can be counted across classifiers instead of observed once.
 
-    Every row is the same three admission tests applied with one classifier
+    Every row is the same three checks applied with one classifier
     for every member, so a partition that only wins under one classifier is
     visible as exactly that. No model is fitted: the library already holds
     every (space, classifier, candidate) vector, so this is arithmetic.
@@ -478,7 +480,7 @@ def consistency(across: pd.DataFrame, metric: str = "roc_auc") -> pd.DataFrame:
             "beats best member": int(group["beats_best_member_by_one_se"].sum()),
             "beats union": int(group["beats_the_union_baseline"].sum()),
             "wins per-protein": int(group["wins_the_per_protein_test"].sum()),
-            "admitted": int(group["admitted"].sum()),
+            "passes all three": int(group["passes_all_three"].sum()),
             "median gain": round(float(gain.median()), 4),
             "best gain": round(float(gain.max()), 4),
             "worst gain": round(float(gain.min()), 4),
@@ -486,7 +488,7 @@ def consistency(across: pd.DataFrame, metric: str = "roc_auc") -> pd.DataFrame:
         })
     table = pd.DataFrame(rows)
     return table.sort_values(
-        ["admitted", "gain positive in", "median gain"], ascending=False
+        ["passes all three", "gain positive in", "median gain"], ascending=False
     ).reset_index(drop=True)
 
 

@@ -279,8 +279,14 @@ def run_holdout(
         if verbose:
             print(f"    saved {directory}")
 
+    # Attached after the json above is written, never before: `_write_json`
+    # serialises with `default=str`, so an array reaching it would be stringified
+    # into the report instead of raising. The vectors are for the caller only --
+    # `holdout_ensemble` combines them -- and are saved as .npy if at all.
     record["model"] = model
     record["probabilities"] = probabilities
+    if external_frame is not None:
+        record["external_probabilities"] = external_probabilities
     return record
 
 
