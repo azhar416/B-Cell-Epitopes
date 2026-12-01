@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 
+from Ensemble.combine_results import VIEWS as combine_results_VIEWS
 from Ensemble.combine_results import (
     COLUMNS,
     arm_of,
@@ -69,6 +70,19 @@ LEAK_ENSEMBLE_INTERNAL = pd.DataFrame([
     {"partition": "P6", "members": "PLP + AAC+FLANK", "voting": "soft",
      "mode": "holdout", "columns": 72, "cell_roc_auc": "0.9311",
      "per_protein_mean": 0.8042, "passes_all_three": True},
+    # Deliberately a different partition, and the highest internal number in
+    # the whole frame: if the summary ever chooses its ensemble row without
+    # fixing the protocol, this is the row it picks.
+    {"partition": "P1", "members": "PL + AAC", "voting": "rank",
+     "mode": "holdout", "columns": 25, "cell_roc_auc": "0.9502",
+     "per_protein_mean": 0.8100, "passes_all_three": False},
+])
+LEAK_ENSEMBLE_EXTERNAL = pd.DataFrame([
+    {"partition": "P6", "members": "PLP + AAC+FLANK", "voting": "soft",
+     "columns": 72, "external_roc_auc": 0.7001, "external_pr_auc": 0.4001,
+     "external_accuracy": 0.6001, "external_recall": 0.9001,
+     "external_precision": 0.3001, "external_f1": 0.5001,
+     "external_mcc": 0.3001, "degenerate": False},
 ])
 
 
@@ -83,6 +97,9 @@ def build_tree(root, *, leak=True, ensemble=True, leak_ensemble=False):
         if leak_ensemble:
             LEAK_ENSEMBLE_INTERNAL.to_csv(
                 root / "Leak" / "ensemble_internal.csv", index=False
+            )
+            LEAK_ENSEMBLE_EXTERNAL.to_csv(
+                root / "Leak" / "ensemble_external.csv", index=False
             )
     if ensemble:
         (root / "proposed").mkdir()
@@ -354,12 +371,19 @@ class LeakyEnsembleTests(unittest.TestCase):
             {"grouped-cv": 0.6704, "holdout": 0.9311},
         )
 
-    def test_a_passing_ensemble_carries_no_failure_note(self):
+    def test_the_note_follows_the_verdict_row_by_row(self):
         leaky = self.frame.loc[
             (self.frame["arm"] == "ensemble")
             & (self.frame["protocol"] == "holdout")
         ]
-        self.assertTrue((leaky["note"] == "").all())
+        passing = leaky.loc[leaky["configuration"].str.startswith("P6")]
+        failing = leaky.loc[leaky["configuration"].str.startswith("P1")]
+        self.assertFalse(passing.empty)
+        self.assertFalse(failing.empty)
+        self.assertTrue((passing["note"] == "").all())
+        self.assertTrue(
+            failing["note"].str.contains("did not pass all three").all()
+        )
 
     def test_the_new_verdict_column_is_read(self):
         # The leaky fixture sets `passes_all_three`, the grouped one the old
@@ -389,6 +413,86 @@ class WriteTests(unittest.TestCase):
             target = Path(directory) / "elsewhere" / "combined.tsv"
             path = write(root, target, verbose=False)
         self.assertEqual(path, target)
+
+
+class SummaryViewTests(unittest.TestCase):
+    """Both protocols have an internal AND an external leg; so must the table.
+
+    `VIEWS` carried three entries, so the leaky arm's external measurements --
+    149 of them in the real study -- never reached the summary. That column is
+    the control the whole protocol argument rests on: it is the one that
+    barely moves, which is what makes the internal move attributable to the
+    leak rather than to a harder task.
+    """
+
+    def setUp(self):
+        self._directory = TemporaryDirectory()
+        self.root = Path(self._directory.name)
+        build_tree(self.root, leak_ensemble=True)
+        self.table = summary(self.root, verbose=False)
+
+    def tearDown(self):
+        self._directory.cleanup()
+
+    def test_all_four_views_are_declared(self):
+        self.assertEqual(
+            {(protocol, leg) for protocol, leg, _ in combine_results_VIEWS},
+            {("grouped-cv", "internal"), ("grouped-cv", "external"),
+             ("holdout", "internal"), ("holdout", "external")},
+        )
+
+    def test_the_leaky_external_leg_reaches_the_table(self):
+        views = set(self.table["View"])
+        self.assertIn("ungrouped 80/20, external (SARS)", views)
+
+    def test_every_view_name_is_distinct(self):
+        names = [view for _, _, view in combine_results_VIEWS]
+        self.assertEqual(len(names), len(set(names)))
+
+
+class EnsembleSelectionTests(unittest.TestCase):
+    """The headline ensemble is chosen on the honest number.
+
+    The single-model block always fixed the protocol before taking the best;
+    the ensemble block did not. Once the leaky arm existed its internal ROC
+    (~0.90) dominated the grouped arm's (~0.67), so the study's headline
+    ensemble would have been whichever configuration the discredited protocol
+    liked most.
+    """
+
+    def setUp(self):
+        self._directory = TemporaryDirectory()
+        self.root = Path(self._directory.name)
+        build_tree(self.root, leak_ensemble=True)
+        self.table = summary(self.root, verbose=False)
+        self.ensemble = self.table.loc[
+            self.table["Type"] == "disjoint-feature ensemble"
+        ]
+
+    def tearDown(self):
+        self._directory.cleanup()
+
+    def test_the_ensemble_row_exists(self):
+        self.assertFalse(self.ensemble.empty)
+
+    def test_it_is_the_grouped_arms_best_not_the_leaky_arms(self):
+        # Grouped best is P6 (0.6704). Leaky best is P1 (0.9502), which is the
+        # highest number anywhere in the frame.
+        configurations = set(self.ensemble["Configuration"])
+        self.assertEqual(len(configurations), 1)
+        chosen = configurations.pop()
+        self.assertTrue(
+            chosen.startswith("P6"),
+            f"the ensemble row was chosen on the leaky number: {chosen!r}",
+        )
+        self.assertFalse(chosen.startswith("P1"))
+
+    def test_the_chosen_ensemble_still_reports_its_leaky_numbers(self):
+        # Choosing on the grouped number must not drop the leaky view: the
+        # comparison needs the same configuration under both protocols.
+        views = set(self.ensemble["View"])
+        self.assertIn("grouped CV, internal", views)
+        self.assertIn("ungrouped 80/20, internal", views)
 
 
 class SummaryTests(unittest.TestCase):

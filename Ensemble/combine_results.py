@@ -348,6 +348,7 @@ VIEWS = (
     ("grouped-cv", "internal", "grouped CV, internal"),
     ("grouped-cv", "external", "grouped CV, external (SARS)"),
     ("holdout", "internal", "ungrouped 80/20, internal"),
+    ("holdout", "external", "ungrouped 80/20, external (SARS)"),
 )
 
 
@@ -358,8 +359,15 @@ def summary(root, verbose: bool = True) -> pd.DataFrame:
     what makes it unreadable. This keeps the methods the study actually
     reports -- each published method as its own paper configured it, the
     proposed arm's best single model, and the proposed ensemble -- and shows
-    each of them under the three views that carry the argument: this study's
-    grouped cross-validation, the external set, and the published protocol.
+    each of them under the four views that carry the argument: this study's
+    grouped cross-validation and its external set, then the published
+    protocol and *its* external set. The fourth is what makes the third
+    readable: the external column barely moves between protocols, because the
+    external set is a protein neither split can reach, so a large move in the
+    internal column is the leak and not a harder or easier task.
+
+    Both the single model and the ensemble are chosen on the grouped internal
+    number, never on the leaky one.
 
     All seven metrics appear for every row that has them. A metric a run never
     produced is a dash, never a zero and never a blank that could be read as
@@ -449,9 +457,13 @@ def _methods(frame) -> list[dict]:
             "sort": float(best["value"]),
         })
 
+    # Restricted to grouped CV deliberately. Without it `idxmax` below picks
+    # the leaky arm, whose internal ROC is ~0.90 against ~0.67, and the
+    # study's headline ensemble would be the one chosen by the inflated
+    # number. The single-model block above has always had this guard.
     ensemble = frame.loc[
-        (frame["arm"] == "ensemble") & (frame["leg"] == "internal")
-        & (frame["metric"] == "ROC AUC")
+        (frame["arm"] == "ensemble") & (frame["protocol"] == "grouped-cv")
+        & (frame["leg"] == "internal") & (frame["metric"] == "ROC AUC")
     ]
     if not ensemble.empty:
         best = ensemble.loc[ensemble["value"].idxmax()]
