@@ -117,14 +117,13 @@ between the two protocols can be attributed to the protocol alone.
 
 ### Environment
 
-Results were produced on this exact image, and the pipeline checks it at run
-time and says so when it differs:
+Results were produced on Python 3.13.18 with the versions pinned in
+`requirements.txt`, and the pipeline checks the installed versions at run time
+and says so when they differ:
 
+```bash
+pip install -r requirements.txt
 ```
-python 3.13.18   numpy 2.1.3   pandas 2.3.3   scikit-learn 1.6.1   xgboost 3.4.1
-```
-
-Also required: `scipy`, `imbalanced-learn`, `matplotlib`.
 
 The scikit-learn version matters more than it looks.
 `StratifiedGroupKFold` does not produce the same folds across versions, so a

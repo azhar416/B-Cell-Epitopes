@@ -2,6 +2,4 @@
 .codex/
 __pycache__/
 /Ensemble/artifacts/
-/Ensemble/tests/
-/Ensemble/figures/
 /dataset/BLMPRed

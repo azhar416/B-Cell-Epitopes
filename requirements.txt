@@ -1,0 +1,20 @@
+# The image every recorded result in this study was produced on.
+#
+# These are pinned rather than bounded on purpose. scikit-learn decides the
+# fold split and pandas the row order feeding it, so a different version of
+# either changes the fold signature and the run can no longer be merged with
+# the rest of the study. `Ensemble.CFG.report_environment()` checks this at
+# run time and says so when it differs.
+#
+# Python 3.13.18
+
+numpy==2.1.3
+pandas==2.3.3
+scikit-learn==1.6.1
+xgboost==3.4.1
+
+# Used by the pipeline but not recorded in the environment check: SMOTE, the
+# statistical tests in result.ipynb, and its figures.
+imbalanced-learn
+scipy
+matplotlib
