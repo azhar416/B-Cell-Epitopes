@@ -25,7 +25,11 @@ from pathlib import Path
 
 import pandas as pd
 
-from Ensemble.CFG import REFERENCE_MODELS, reference_models_ready
+from Ensemble.CFG import (
+    REFERENCE_HYPERPARAMETERS,
+    REFERENCE_MODELS,
+    reference_models_ready,
+)
 from Ensemble.evaluation import METRICS as _METRICS
 from Ensemble.summary_table import MODEL_LABELS
 
@@ -437,6 +441,49 @@ def _methods(frame) -> list[dict]:
             ),
             "configuration": model, "columns": int(anchor["columns"]),
             "keys": keys, "note": "", "sort": float(anchor["value"]),
+        })
+
+    # A published set whose paper also states its hyperparameters gets a
+    # second row, run on those settings. The first row is that paper's
+    # classifier configured by this study's shared grid; this one is the
+    # paper's method as the paper itself configured it. Reporting both is the
+    # point: the grid row answers "do these features hold up", and this one
+    # answers "does the published method hold up", and they are different
+    # questions with different answers.
+    #
+    # The arm is found by convention -- its feature-set code is the set's own
+    # code with `ref` appended, so FS-3's published-hyperparameter arm is
+    # labelled FS-3ref. Keeping the codes distinct is what stops `_lookup`
+    # from matching two rows and silently reporting one as the other.
+    for feature_set, entry in REFERENCE_HYPERPARAMETERS.items():
+        code = f"{_short(feature_set)}ref"
+        variant = frame.loc[
+            (frame["arm"] == "published")
+            & (frame["feature_set"].map(_code) == code)
+        ]
+        if variant.empty:
+            continue
+        name = variant["feature_set"].iloc[0]
+        model = MODEL_LABELS.get(
+            entry["model_type"], str(entry["model_type"])
+        )
+        keys = {"feature_set": name, "model": model}
+        anchor = _lookup(frame, protocol="grouped-cv", leg="internal", **keys)
+        if anchor is None:
+            continue
+        settings = ", ".join(
+            f"{key}={value}" for key, value in entry["override"].items()
+        )
+        found.append({
+            "name": f"{_cite(name)} (published hyperparameters)",
+            "source": "published",
+            "type": ENSEMBLE_MODELS.get(
+                entry["model_type"], "single model"
+            ),
+            "configuration": model, "columns": int(anchor["columns"]),
+            "keys": keys,
+            "note": f"{settings}; {entry['source']}",
+            "sort": float(anchor["value"]),
         })
 
     proposed = frame.loc[
