@@ -117,8 +117,22 @@ def _settings(report: dict) -> tuple[str, str]:
     return "; ".join(resolved), "; ".join(searched)
 
 
+#: Where a run's report can sit, and what that location means. A published
+#: set whose paper states its hyperparameters is run a second time at those
+#: settings; that run lands in its own directory because it carries the same
+#: `run_id` as the shared-grid run, and the two must stay distinguishable
+#: here as well.
+SOURCES = {
+    "artifacts": "shared grid",
+    "artifacts_published_hyperparameters": "published hyperparameters",
+}
+
+
 def build(artifacts: Path = ARTIFACTS) -> pd.DataFrame:
-    reports = sorted(artifacts.glob("*/artifacts/*/*/internal_report.json"))
+    reports = []
+    for folder, provenance in SOURCES.items():
+        for path in sorted(artifacts.glob(f"*/{folder}/*/*/internal_report.json")):
+            reports.append((path, provenance))
     if not reports:
         raise FileNotFoundError(
             f"no internal_report.json under {artifacts}. Each comparison runs "
@@ -126,12 +140,13 @@ def build(artifacts: Path = ARTIFACTS) -> pd.DataFrame:
             "place it under artifacts/<arm>/ before running this."
         )
     rows = []
-    for path in reports:
+    for path, provenance in reports:
         report = json.loads(path.read_text(encoding="utf-8"))
         selection = report["selection"]
         resolved, searched = _settings(report)
         rows.append({
             "arm": path.parts[len(artifacts.parts)],
+            "provenance": provenance,
             "feature_set": report["feature_set"],
             "feature_set_label": report["feature_set_label"],
             "model_type": report["model_type"],
@@ -149,11 +164,6 @@ def build(artifacts: Path = ARTIFACTS) -> pd.DataFrame:
             "mean_roc_auc": report["internal"]["mean_roc_auc"],
             "std_roc_auc": report["internal"]["std_roc_auc"],
             "se_roc_auc": report["internal"]["se_roc_auc"],
-            # How much of the search was decided and how much was a coin toss:
-            # a candidate list where everything ties has selected nothing.
-            "candidates_tied_within_one_se":
-                len(selection["tied_within_one_se"]),
-            "one_se_would_have_chosen": selection["one_se_would_have_chosen"],
             "selection_rule": selection["rule"],
             "selection_metric": selection["metric"],
             "fold_signature": report["fold_signature"],
@@ -161,7 +171,8 @@ def build(artifacts: Path = ARTIFACTS) -> pd.DataFrame:
         })
     frame = pd.DataFrame(rows)
     return frame.sort_values(
-        ["feature_set", "mean_roc_auc"], ascending=[True, False]
+        ["feature_set", "provenance", "mean_roc_auc"],
+        ascending=[True, True, False],
     ).reset_index(drop=True)
 
 
@@ -171,8 +182,10 @@ def main() -> None:
     print(f"wrote {DESTINATION}")
     print(f"  {len(frame)} run(s) over {frame['feature_set'].nunique()} "
           f"feature set(s)")
-    for feature_set, group in frame.groupby("feature_set"):
-        print(f"    {feature_set:<18} {len(group):>3} run(s), "
+    for (feature_set, provenance), group in frame.groupby(
+        ["feature_set", "provenance"]
+    ):
+        print(f"    {feature_set:<18} {provenance:<26} {len(group):>3} run(s), "
               f"{group['model_type'].nunique()} classifier(s)")
     signatures = sorted(set(frame["fold_signature"]))
     print(f"  fold signature(s): {signatures}")

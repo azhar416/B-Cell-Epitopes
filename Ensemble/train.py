@@ -14,10 +14,12 @@ Three rules are enforced here rather than left to the caller.
 reports how many rows it added, per fold, so a run that resampled the wrong
 rows is visible in its own log.
 
-**Selection uses a threshold-free metric and the one-standard-error rule.**
-Picking the highest mean would chase noise; among candidates statistically
-tied with the best, the rule takes the simplest, which for hyperparameters
-means the configured default.
+**Selection uses a threshold-free metric and the highest mean fold score.**
+Ties go to the simplest candidate, which for hyperparameters means the
+configured default, so an alternative has to be strictly better on the mean
+before it displaces it. The maximum over candidates is biased upward on the
+rows that scored it; every feature set and classifier pays the identical
+eight-candidate maximum, so the bias moves them together.
 
 **The external set is scored once, after selection.** `run_external` refits the
 already-selected configuration on every development row and predicts the
@@ -156,14 +158,10 @@ def fold_scores(labels, probabilities, folds, metric: str, threshold: float):
 
 
 # ---------------------------------------------------------------------------
-# The one-standard-error rule
+# Candidate selection
 # ---------------------------------------------------------------------------
 def _score_candidates(candidates) -> list[dict]:
-    """Mean, SD and SE of every candidate's fold scores, in the order given.
-
-    Both selection rules read this, so they can never disagree about what a
-    candidate scored -- only about which score wins.
-    """
+    """Mean, SD and SE of every candidate's fold scores, in the order given."""
     records = []
     for candidate in candidates:
         scores = np.asarray(candidate["scores"], dtype=float)
@@ -201,59 +199,16 @@ def select_highest_mean(candidates) -> dict:
     measures the same effect directly, so the amount is reported rather than
     assumed.
 
-    The one-standard-error arithmetic is still computed and returned --
-    `cutoff`, `tied` and `one_se_would_have_chosen` -- because it costs nothing
-    once the folds are scored and it lets Methods state what parsimony would
-    have selected instead.
     """
     records = _score_candidates(candidates)
     chosen = min(
         records, key=lambda record: (-record["mean"], record["complexity"])
     )
-    cutoff = chosen["mean"] - chosen["se"]
-    tied = [record for record in records if record["mean"] >= cutoff]
-    parsimonious = min(
-        tied, key=lambda record: (record["complexity"], -record["mean"])
-    )
     return {
         "chosen": chosen,
         "best_mean": chosen,
-        "cutoff": cutoff,
-        "tied": [record["name"] for record in tied],
         "comparison": records,
-        "one_se_would_have_chosen": parsimonious["name"],
         "rule": "highest mean fold score; ties to the simplest candidate",
-    }
-
-
-def select_one_standard_error(candidates) -> dict:
-    """Pick the simplest candidate statistically tied with the best.
-
-    `candidates` is a sequence of dicts carrying `name`, `scores` (one value
-    per fold) and `complexity` (lower is simpler). The rule takes the highest
-    mean, computes one standard error of *that* candidate's fold scores, and
-    then returns the lowest-complexity candidate whose mean is within that
-    distance. Ties on complexity go to the higher mean.
-
-    Why the rule rather than the maximum: with five folds the mean carries a
-    standard error around 0.01-0.05 on this data, so the maximum over eight
-    candidates is partly a maximum over noise. Taking the simplest tied
-    candidate spends that uncertainty on parsimony instead of on chasing it.
-    This is also what makes a reported gain defensible: it had to clear the
-    spread of the thing it beat.
-    """
-    records = _score_candidates(candidates)
-    best = max(records, key=lambda record: record["mean"])
-    cutoff = best["mean"] - best["se"]
-    tied = [record for record in records if record["mean"] >= cutoff]
-    chosen = min(tied, key=lambda record: (record["complexity"], -record["mean"]))
-    return {
-        "chosen": chosen,
-        "best_mean": best,
-        "cutoff": cutoff,
-        "tied": [record["name"] for record in tied],
-        "comparison": records,
-        "rule": "highest mean, then simplest candidate within one SE of it",
     }
 
 
@@ -272,8 +227,6 @@ def tune(
     something worse than the baseline, and it breaks ties -- an alternative has
     to be strictly better on the mean before it displaces the default.
 
-    `select_highest_mean` records what the one-standard-error rule would have
-    chosen alongside the pick, so the report carries both.
     """
     overrides = tuning_candidates(config, enabled)
     label = FEATURE_SET_LABELS.get(config.FEATURE_SET, config.FEATURE_SET)
@@ -314,15 +267,8 @@ def tune(
     selection["config"] = chosen["payload"]["config"]
     selection["override"] = chosen["payload"]["override"]
     if verbose:
-        parsimonious = selection["one_se_would_have_chosen"]
         print(
             f"    -> {chosen['name']}  {chosen['mean']:.4f}"
-            + (
-                ""
-                if parsimonious == chosen["name"]
-                else f"  (one SE = {chosen['se']:.4f}; the 1-SE rule would have "
-                f"taken {parsimonious})"
-            )
         )
     return selection
 
@@ -503,9 +449,6 @@ def run_internal(
             "chosen_mean": selection["chosen"]["mean"],
             "best_mean_candidate": selection["best_mean"]["name"],
             "best_mean": selection["best_mean"]["mean"],
-            "one_se_cutoff": selection["cutoff"],
-            "tied_within_one_se": selection["tied"],
-            "one_se_would_have_chosen": selection.get("one_se_would_have_chosen"),
             "comparison": [
                 {k: v for k, v in record.items() if k != "payload"}
                 for record in selection["comparison"]

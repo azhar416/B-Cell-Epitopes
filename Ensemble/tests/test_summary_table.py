@@ -477,30 +477,6 @@ class SelectionAcrossModelsTests(TableTests):
         self.assertEqual(selection.loc["perbandingan_2", "classifiers_compared"], 2)
         self.assertEqual(selection.loc["perbandingan_1", "classifiers_compared"], 1)
 
-    def test_what_parsimony_would_have_chosen_is_recorded_alongside(self):
-        selection = select_best_per_feature_set(self.runs)
-        self.assertIn("one_se_would_have_chosen", selection.columns)
-        self.assertIn("one_se_agrees", selection.columns)
-        self.assertIn("tied_within_one_se", selection.columns)
-        for row in selection.itertuples():
-            with self.subTest(feature_set=row.feature_set):
-                self.assertEqual(
-                    row.one_se_agrees, row.one_se_would_have_chosen == row.model_type
-                )
-
-    def test_the_one_se_alternative_is_a_classifier_that_was_run(self):
-        selection = select_best_per_feature_set(self.runs)
-        for row in selection.itertuples():
-            available = set(
-                self.runs.loc[
-                    self.runs["feature_set"] == row.feature_set, "model_type"
-                ]
-            )
-            with self.subTest(feature_set=row.feature_set):
-                self.assertIn(row.one_se_would_have_chosen, available)
-
-
-class CollectionTests(TableTests):
     def test_runs_are_found_however_deeply_nested(self):
         found = find_runs(self._directory.name)
         self.assertEqual(len(found), len(self.PLAN))

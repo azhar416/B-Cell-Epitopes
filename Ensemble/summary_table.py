@@ -131,7 +131,6 @@ def load_runs(artifact_root: str | Path, verbose: bool = True) -> pd.DataFrame:
             "selected": internal["selection"]["chosen"],
             "selected_mean": internal["selection"]["chosen_mean"],
             "best_mean_candidate": internal["selection"]["best_mean_candidate"],
-            "one_se_cutoff": internal["selection"]["one_se_cutoff"],
             "environment_matches_canonical": bool(
                 internal.get("environment_matches_canonical", False)
             ),
@@ -411,10 +410,6 @@ def select_best_per_feature_set(
       over every combination times every classifier at once, a far larger
       search quoted as though it were the same one.
 
-    The one-standard-error arithmetic is still computed and returned --
-    `one_se_cutoff`, `tied_within_one_se`, `one_se_would_have_chosen` --
-    because it costs nothing here and lets Methods state what parsimony would
-    have selected instead.
     """
     by = tuple(by)
     missing = [column for column in by if column not in runs.columns]
@@ -427,13 +422,6 @@ def select_best_per_feature_set(
             ["_mean", "columns", "model_rank"], ascending=[False, True, True]
         )
         pick = ranked.iloc[0]
-        # SE of the selected run's own folds, recovered from its stored std.
-        pick_se = float(pick[f"internal_std_{metric}"]) / np.sqrt(5)
-        cutoff = float(pick[f"internal_mean_{metric}"]) - pick_se
-        tied = group.loc[means >= cutoff]
-        parsimonious = tied.sort_values(
-            ["columns", "model_rank"], ascending=[True, True]
-        ).iloc[0]
         entry = dict(zip(by, key if isinstance(key, tuple) else (key,)))
         chosen.append(
             {
@@ -444,10 +432,6 @@ def select_best_per_feature_set(
                 "columns": pick["columns"],
                 f"mean_{metric}": pick[f"internal_mean_{metric}"],
                 "classifiers_compared": int(len(group)),
-                "one_se_cutoff": cutoff,
-                "tied_within_one_se": int(len(tied)),
-                "one_se_would_have_chosen": parsimonious["model_type"],
-                "one_se_agrees": bool(parsimonious["run_id"] == pick["run_id"]),
             }
         )
     return pd.DataFrame(chosen)

@@ -255,7 +255,14 @@ def combine(root, verbose: bool = True) -> pd.DataFrame:
     rows, sources = [], []
     for directory in sorted(p for p in root.iterdir() if p.is_dir()):
         name = directory.name
-        if name.lower() == "leak":
+        # Any directory whose name begins with `leak` is the ungrouped
+        # protocol, not only the one called exactly that. The published
+        # sets and the proposed combinations share one `Leak` directory,
+        # but a run added later -- a published set under its own paper's
+        # hyperparameters, say -- arrives in a directory of its own, and
+        # appending it to a generated table would be undone the next time
+        # that table was rebuilt.
+        if name.lower().startswith("leak"):
             # The arm is read per row from the feature set, not from the
             # directory: this one holds both the published sets and the
             # proposed combinations.

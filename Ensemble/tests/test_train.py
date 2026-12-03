@@ -31,7 +31,6 @@ from Ensemble.train import (
     run_external,
     run_internal,
     select_highest_mean,
-    select_one_standard_error,
     summarise_run,
 )
 
@@ -52,60 +51,6 @@ def quick_config(**overrides) -> CFG:
     return config
 
 
-class OneStandardErrorRuleTests(unittest.TestCase):
-    """The rule has to prefer parsimony, and only within the spread."""
-
-    @staticmethod
-    def candidate(name, scores, complexity):
-        return {"name": name, "scores": scores, "complexity": complexity}
-
-    def test_a_tie_within_one_se_goes_to_the_simpler_candidate(self):
-        result = select_one_standard_error([
-            self.candidate("defaults", [0.70, 0.72, 0.68, 0.71, 0.69], 0),
-            self.candidate("fancier", [0.705, 0.725, 0.685, 0.715, 0.695], 3),
-        ])
-        self.assertEqual(result["chosen"]["name"], "defaults")
-        self.assertEqual(result["best_mean"]["name"], "fancier")
-
-    def test_a_gap_wider_than_one_se_takes_the_better_candidate(self):
-        result = select_one_standard_error([
-            self.candidate("defaults", [0.70, 0.72, 0.68, 0.71, 0.69], 0),
-            self.candidate("fancier", [0.80, 0.82, 0.78, 0.81, 0.79], 3),
-        ])
-        self.assertEqual(result["chosen"]["name"], "fancier")
-
-    def test_the_cutoff_is_the_best_mean_less_its_own_standard_error(self):
-        result = select_one_standard_error([
-            self.candidate("a", [0.60, 0.62, 0.58], 0),
-            self.candidate("b", [0.70, 0.72, 0.68], 1),
-        ])
-        best = result["best_mean"]
-        self.assertAlmostEqual(result["cutoff"], best["mean"] - best["se"], places=12)
-
-    def test_equal_complexity_breaks_towards_the_higher_mean(self):
-        result = select_one_standard_error([
-            self.candidate("a", [0.70, 0.71, 0.69], 2),
-            self.candidate("b", [0.705, 0.715, 0.695], 2),
-        ])
-        self.assertEqual(result["chosen"]["name"], "b")
-
-    def test_every_candidate_is_reported_not_only_the_winner(self):
-        result = select_one_standard_error([
-            self.candidate("a", [0.5, 0.5, 0.5], 0),
-            self.candidate("b", [0.6, 0.6, 0.6], 1),
-            self.candidate("c", [0.4, 0.4, 0.4], 2),
-        ])
-        self.assertEqual(len(result["comparison"]), 3)
-
-    def test_an_empty_candidate_list_is_refused(self):
-        with self.assertRaises(ValueError):
-            select_one_standard_error([])
-
-    def test_a_candidate_with_no_scores_is_refused(self):
-        with self.assertRaises(ValueError):
-            select_one_standard_error([self.candidate("a", [], 0)])
-
-
 class HighestMeanRuleTests(unittest.TestCase):
     """The rule the study uses for hyperparameters: take the highest mean."""
 
@@ -113,16 +58,13 @@ class HighestMeanRuleTests(unittest.TestCase):
     def candidate(name, scores, complexity):
         return {"name": name, "scores": scores, "complexity": complexity}
 
-    def test_the_highest_mean_wins_even_inside_one_standard_error(self):
-        """The one case where this rule and the 1-SE rule disagree."""
+    def test_the_highest_mean_wins_however_noisy_it_is(self):
+        """A wobblier candidate still wins if its mean is higher."""
         candidates = [
             self.candidate("defaults", [0.60, 0.61, 0.59, 0.60, 0.60], 0),
             self.candidate("fancier", [0.62, 0.58, 0.64, 0.56, 0.63], 1),
         ]
         self.assertEqual(select_highest_mean(candidates)["chosen"]["name"], "fancier")
-        self.assertEqual(
-            select_one_standard_error(candidates)["chosen"]["name"], "defaults"
-        )
 
     def test_an_exact_tie_on_the_mean_goes_to_the_simpler_candidate(self):
         result = select_highest_mean([
@@ -138,21 +80,6 @@ class HighestMeanRuleTests(unittest.TestCase):
         ])
         self.assertEqual(result["chosen"]["name"], "b")
         self.assertEqual(result["best_mean"]["name"], "b")
-
-    def test_the_one_se_alternative_is_recorded_alongside(self):
-        result = select_highest_mean([
-            self.candidate("defaults", [0.60, 0.61, 0.59, 0.60, 0.60], 0),
-            self.candidate("fancier", [0.62, 0.58, 0.64, 0.56, 0.63], 1),
-        ])
-        self.assertEqual(result["chosen"]["name"], "fancier")
-        self.assertEqual(result["one_se_would_have_chosen"], "defaults")
-
-    def test_the_cutoff_is_measured_from_the_chosen_candidate(self):
-        result = select_highest_mean([
-            self.candidate("a", [0.50, 0.60, 0.70], 0),
-            self.candidate("b", [0.80, 0.80, 0.80], 1),
-        ])
-        self.assertAlmostEqual(result["cutoff"], 0.80, places=12)
 
     def test_every_candidate_is_reported_not_only_the_winner(self):
         result = select_highest_mean([
@@ -421,11 +348,8 @@ class RunTests(unittest.TestCase):
         )
         selection = record["selection"]
         self.assertIn(
-            selection["one_se_would_have_chosen"],
+            selection["chosen"],
             [entry["name"] for entry in selection["comparison"]],
-        )
-        self.assertIn(
-            selection["one_se_would_have_chosen"], selection["tied_within_one_se"]
         )
 
     def test_the_external_leg_scores_the_external_set_exactly_once(self):
