@@ -183,6 +183,64 @@ REFERENCE_MODELS: dict[str, str | None] = {
     "perbandingan_4": "svm",
 }
 
+#: The hyperparameters a published set's own paper reports, offered to the
+#: search as one extra candidate beside the eight every classifier gets.
+#:
+#: `REFERENCE_MODELS` above pins each comparison to the classifier its paper
+#: used, but says nothing about how that classifier was configured, so until
+#: now a published method was reproduced only down to its estimator. The
+#: shared grid is deliberately identical for every feature set -- that is what
+#: makes the comparison about features rather than about tuning effort -- so a
+#: paper's own values are NOT folded into it. They are appended for that one
+#: feature set and that one classifier, which leaves the shared grid intact
+#: and gives the published method a ninth candidate rather than a different
+#: eight.
+#:
+#: Entries carry their source, because a value with no citation is a guess.
+#: A set with no entry simply has no published values to add; absence here
+#: means "not stated in the paper", never "same as ours".
+REFERENCE_HYPERPARAMETERS: dict[str, dict[str, object]] = {
+    # Gurcan 2025, PeerJ Computer Science 11:e2970, Table 2, section
+    # "Application of ensemble classifiers with hyperparameter optimization".
+    # The row is headed as the best-performing values from GridSearchCV
+    # scored on ROC-AUC under 5-fold cross-validation, so these are tuned
+    # values and not that paper's defaults. Its grid ranges are not printed.
+    #
+    # Reported: n_estimators=200, max_features='sqrt', criterion='gini',
+    # max_depth=None, bootstrap=False, min_samples_split=2,
+    # min_samples_leaf=1, max_leaf_nodes=None, min_impurity_decrease=0.0,
+    # random_state=42.
+    #
+    # Only the tree count differs from candidate zero here. `build_model`
+    # leaves criterion and bootstrap at the scikit-learn defaults, which are
+    # 'gini' and False, and RANDOM_STATE is already 42, so the other eight
+    # values are reproduced exactly without an override. The shared grid
+    # offers 300 and 600 trees and so never reaches 200.
+    "perbandingan_3": {
+        "model_type": "extra_trees",
+        "override": {"RANDOM_FOREST_TREES": 200},
+        "source": "Gurcan 2025, PeerJ CS 11:e2970, Table 2",
+    },
+}
+
+
+def reference_hyperparameters(
+    feature_set: str, model_type: str
+) -> dict[str, object] | None:
+    """The published override for this pairing, or None if there is none.
+
+    Returns something only when the feature set has a recorded entry AND the
+    classifier being run is the one that paper used. Running a published
+    configuration under a different estimator would attribute to the paper a
+    model it never reported.
+    """
+    entry = REFERENCE_HYPERPARAMETERS.get(feature_set)
+    if entry is None:
+        return None
+    if str(entry["model_type"]).lower() != model_type.lower():
+        return None
+    return dict(entry["override"])
+
 
 def reference_model(feature_set: str) -> str:
     """The classifier a published set is compared with, as published."""

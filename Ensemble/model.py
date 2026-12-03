@@ -34,7 +34,12 @@ from sklearn.model_selection import StratifiedKFold
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
 
-from Ensemble.CFG import CFG, MODEL_TYPES, MODELS_WITHOUT_CLASS_WEIGHT
+from Ensemble.CFG import (
+    CFG,
+    MODEL_TYPES,
+    MODELS_WITHOUT_CLASS_WEIGHT,
+    reference_hyperparameters,
+)
 
 #: Models fitted on distances or gradients, which need the columns on a common
 #: scale. Peptide length is a small integer and a composition fraction lives in
@@ -73,7 +78,17 @@ def tuning_candidates(config: CFG, tune: bool = True) -> list[dict[str, object] 
     """
     if not tune:
         return [None]
-    return [None] + list(config.TUNING_CANDIDATES.get(config.MODEL_TYPE.lower(), []))
+    candidates: list[dict[str, object] | None] = [None]
+    candidates += list(config.TUNING_CANDIDATES.get(config.MODEL_TYPE.lower(), []))
+    # The published configuration, when this pairing has one, goes last: the
+    # shared grid stays exactly as it is for every feature set, and the paper
+    # being reproduced gains a candidate instead of trading one away. It is
+    # skipped when it coincides with something already on the list, so the
+    # count reflects what was actually distinct.
+    published = reference_hyperparameters(config.FEATURE_SET, config.MODEL_TYPE)
+    if published is not None and published not in candidates:
+        candidates.append(published)
+    return candidates
 
 
 def resolve_scale_pos_weight(config: CFG, fit_labels) -> float:

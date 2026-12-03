@@ -20,6 +20,8 @@ from Ensemble.CFG import (
     DEFAULT_ROSTER,
     MODELS_WITHOUT_CLASS_WEIGHT,
     MODEL_TYPES,
+    REFERENCE_HYPERPARAMETERS,
+    reference_hyperparameters,
     reference_model,
 )
 from Ensemble.dataset import make_folds
@@ -164,9 +166,11 @@ class TuningCandidateTests(unittest.TestCase):
     def test_every_swept_model_offers_the_same_number_of_candidates(self):
         """Otherwise one model pays a larger maximum than the others.
 
-        The invariant is about the models that compete in one table. A
-        reference configuration is run as its paper specifies it, untuned, so
-        it is outside this.
+        The invariant is about the models that compete in one table, which
+        is why it is asserted on the proposed arm. A published set may offer
+        its own paper's configuration as a further candidate for the one
+        classifier that paper used; that is scoped to that feature set and
+        does not touch this count.
         """
         counts = {
             model_type: len(tuning_candidates(config_for(model_type)))
@@ -190,6 +194,60 @@ class TuningCandidateTests(unittest.TestCase):
                 self.assertEqual(
                     tuning_candidates(config_for(model_type), tune=False), [None]
                 )
+
+    def test_a_published_configuration_is_offered_as_a_further_candidate(self):
+        """The paper's own values are added, not swapped in for one of ours."""
+        shared = tuning_candidates(config_for("extra_trees"))
+        published = tuning_candidates(
+            config_for("extra_trees", FEATURE_SET="perbandingan_3")
+        )
+        self.assertEqual(len(published), len(shared) + 1)
+        self.assertEqual(published[:len(shared)], shared)
+        self.assertEqual(published[-1], {"RANDOM_FOREST_TREES": 200})
+
+    def test_only_the_classifier_that_paper_used_gets_its_values(self):
+        """Attributing them to another estimator would misreport the paper."""
+        for model_type in ("random_forest", "xgboost", "mlp"):
+            with self.subTest(model=model_type):
+                self.assertEqual(
+                    len(tuning_candidates(
+                        config_for(model_type, FEATURE_SET="perbandingan_3")
+                    )),
+                    len(tuning_candidates(config_for(model_type))),
+                )
+
+    def test_the_shared_grid_is_untouched_for_every_other_feature_set(self):
+        for feature_set in ("proposed", "perbandingan_1", "perbandingan_2"):
+            with self.subTest(feature_set=feature_set):
+                self.assertEqual(
+                    len(tuning_candidates(
+                        config_for("extra_trees", FEATURE_SET=feature_set)
+                    )),
+                    8,
+                )
+
+    def test_tuning_off_still_leaves_exactly_the_default(self):
+        self.assertEqual(
+            tuning_candidates(
+                config_for("extra_trees", FEATURE_SET="perbandingan_3"),
+                tune=False,
+            ),
+            [None],
+        )
+
+    def test_every_published_override_names_a_field_that_exists(self):
+        known = {field.name for field in fields(CFG)}
+        for feature_set, entry in REFERENCE_HYPERPARAMETERS.items():
+            with self.subTest(feature_set=feature_set):
+                self.assertIn(entry["model_type"], MODEL_TYPES)
+                self.assertTrue(str(entry["source"]).strip())
+                unknown = set(entry["override"]) - known
+                self.assertEqual(unknown, set())
+
+    def test_a_published_entry_is_ignored_for_an_unrelated_feature_set(self):
+        self.assertIsNone(
+            reference_hyperparameters("proposed", "extra_trees")
+        )
 
     def test_every_override_names_a_field_that_exists(self):
         known = {field.name for field in fields(CFG)}
