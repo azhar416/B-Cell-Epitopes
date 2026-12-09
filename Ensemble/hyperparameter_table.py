@@ -1,10 +1,10 @@
 """Collect the selected hyperparameters of every run into one table.
 
 Each run writes an `internal_report.json` carrying the candidate the search
-chose, the configuration that candidate resolves to, and what the
-one-standard-error rule would have chosen instead. Those files arrive from
-five separate Kaggle notebooks and are never read together, so this module
-reads all of them and writes a single table the manuscript can cite.
+chose, the configuration that candidate resolves to, and every candidate it
+was chosen over. Those files arrive from separate Kaggle notebooks and are
+never read together, so this module reads all of them and writes a single
+table the manuscript can cite.
 
 Run from the `Ensemble` directory:
 

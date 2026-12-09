@@ -297,11 +297,14 @@ MODEL_TYPES = (
 #: The SVM is excluded on measured cost, not on preference. With
 #: probability=True a single SVC fit grows as about n^2.3 and, at ~20,900
 #: post-SMOTE rows, takes roughly 0.9 minutes on 11 columns, 5 minutes on 72
-#: and 44 minutes on the 1024-column ProtT5 matrix. Sweeping it over sixteen
-#: combinations would cost about 55 hours; running it once per fold on FS-4
-#: costs about 3.6 hours. So it stays available as a reference configuration
-#: -- BLMPred is an SVM, and an architecture comparison needs the real thing --
-#: while the sweep keeps the seven estimators that finish.
+#: and 44 minutes on the 1024-column ProtT5 matrix. Those are benchmark
+#: figures and they ran conservative: the recorded FS-4 run's five folds took
+#: 5,205 s in all, about 17 minutes a fold. Either way, sweeping sixteen
+#: combinations on 1024 columns is a day or more of fitting, and one untuned
+#: run on FS-4 is about an hour and a half. So it stays available as a
+#: reference configuration -- BLMPred is an SVM, and an architecture
+#: comparison needs the real thing -- while the sweep keeps the seven
+#: estimators that finish.
 #: Neither the SVM nor the stacked ensemble is swept. The SVM is excluded on
 #: cost; the stack is excluded because it is one paper's specific architecture
 #: rather than a general-purpose classifier, and sweeping it over sixteen
@@ -378,8 +381,13 @@ def _tuning_candidates() -> dict[str, list[dict[str, object]]]:
             {"KNN_P": 1},
             {"KNN_NEIGHBORS": 31, "KNN_P": 1},
         ],
-        # Available for completeness; the FS-4 reference row is run untuned,
-        # because eight candidates on 1024 columns is about 29 hours.
+        # FS4.ipynb runs the FS-4 reference row untuned: `run_both` writes
+        # nothing until the last candidate finishes, and eight candidates on
+        # 1024 columns is 11-12 hours, longer than one Kaggle session. The
+        # search is not skipped, though -- FS4_svm_search.ipynb runs the same
+        # eight as eight separate resumable runs and merges them under this
+        # study's selection rule, so the as-published row can carry the full
+        # search like every other row.
         "svm": [
             {"SVM_C": 0.1},
             {"SVM_C": 10.0},

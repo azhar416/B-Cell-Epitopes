@@ -35,6 +35,7 @@ session. They are independent and can run in any order.
 | `FS2.ipynb` | FS-2, Jain et al. 2021 |
 | `FS3.ipynb` | FS-3, Gurcan 2025 |
 | `FS4.ipynb` | FS-4, BLMPred 2026, ProtT5 embeddings |
+| `FS4_svm_search.ipynb` | FS-4's as-published SVM given the same eight-candidate search as every other row, run as eight resumable pieces |
 | `kaggle.ipynb` | the proposed arm: a 112-configuration feature-combination sweep, then the disjoint-block ensemble |
 | `DataLeak.ipynb` | every one of the above again, under the protocol the reproduced papers use |
 | `FS3_reference_hyperparameters.ipynb` | FS-3 with the hyperparameters its own paper states, rather than this study's grid |
@@ -137,6 +138,14 @@ into the session; they fall back to local paths when run from a checkout.
 
 1. Run the arms you need — `FS1`–`FS4`, `kaggle.ipynb`, `DataLeak.ipynb`.
    Check that each prints the same fold signature.
+   `FS4_svm_search.ipynb` is optional and is run after `FS4.ipynb`: 11-12
+   hours of fitting, so it runs as eight separate candidates split over two
+   halves. The halves are independent and can run at the same time — one
+   session with `SESSION = 1`, another with `SESSION = 2`, then a third pass
+   with both outputs attached and `SESSION = None`, which fits nothing and
+   only merges. In sequence instead: `SESSION = 1`, attach its output,
+   `SESSION = 2`, which merges in the same run. Either way the merged result
+   replaces `FS4.ipynb`'s untuned as-published row.
 2. Download each session's output and merge it with
    `Ensemble/collect_artifacts.py`, which refuses to merge pieces that do not
    belong together.
