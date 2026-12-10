@@ -138,14 +138,18 @@ into the session; they fall back to local paths when run from a checkout.
 
 1. Run the arms you need — `FS1`–`FS4`, `kaggle.ipynb`, `DataLeak.ipynb`.
    Check that each prints the same fold signature.
-   `FS4_svm_search.ipynb` is optional and is run after `FS4.ipynb`: 11-12
-   hours of fitting, so it runs as eight separate candidates split over two
-   halves. The halves are independent and can run at the same time — one
-   session with `SESSION = 1`, another with `SESSION = 2`, then a third pass
-   with both outputs attached and `SESSION = None`, which fits nothing and
-   only merges. In sequence instead: `SESSION = 1`, attach its output,
-   `SESSION = 2`, which merges in the same run. Either way the merged result
-   replaces `FS4.ipynb`'s untuned as-published row.
+   `FS4_svm_search.ipynb` is optional and is run after `FS4.ipynb`. One
+   candidate can take most of a Kaggle session on its own, so each session
+   fits exactly one, set by `CANDIDATE = n` (0-7). The sessions are
+   independent and can run at the same time. Each also scores the external
+   set for its own candidate, so every candidate gets an external figure;
+   those figures are reported beside the internal means and never used to
+   choose. A candidate whose folds are done but whose external figure is
+   missing is finished by running `CANDIDATE = n` again with the output that
+   holds it attached: the folds are taken from the attachment and only the
+   external part is fitted. Then merge locally with
+   `python -m Ensemble.merge_svm_search <out-1> <out-2> ...`, which fits
+   nothing. The merged result replaces `FS4.ipynb`'s untuned as-published row.
 2. Download each session's output and merge it with
    `Ensemble/collect_artifacts.py`, which refuses to merge pieces that do not
    belong together.
