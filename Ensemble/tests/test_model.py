@@ -349,6 +349,21 @@ class WeightTests(unittest.TestCase):
         self.assertEqual(weights.size, self.features.shape[1])
         self.assertEqual(CFG().SVM_KERNEL, "rbf")
 
+    def test_the_polynomial_degree_reaches_the_estimator(self):
+        """Two candidates of the SVM grid differ only in this field."""
+        config = config_for("svm", SVM_KERNEL="poly", SVM_DEGREE=2)
+        built = build_model(config, self.labels)
+        self.assertEqual(built.named_steps["classifier"].degree, 2)
+        self.assertEqual(built.named_steps["classifier"].kernel, "poly")
+        # The default is scikit-learn's own, which is what a run made before
+        # the field existed was fitted at.
+        self.assertEqual(CFG().SVM_DEGREE, 3)
+        self.assertEqual(
+            build_model(config_for("svm"), self.labels)
+            .named_steps["classifier"].degree,
+            3,
+        )
+
 
 class RosterTests(unittest.TestCase):
     """MODEL_TYPES is what can be built; DEFAULT_ROSTER is what gets swept."""

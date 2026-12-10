@@ -234,6 +234,7 @@ def build_model(config: CFG, fit_labels=None) -> Pipeline:
             C=config.SVM_C,
             kernel=config.SVM_KERNEL,
             gamma=config.SVM_GAMMA,
+            degree=config.SVM_DEGREE,
             class_weight=config.CLASS_WEIGHT,
             probability=True,
             random_state=config.RANDOM_STATE,

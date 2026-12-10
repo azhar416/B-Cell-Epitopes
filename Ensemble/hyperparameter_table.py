@@ -52,7 +52,7 @@ MODEL_FIELDS: dict[str, tuple[str, ...]] = {
     "logistic_regression": (
         "LOGISTIC_REGRESSION_C", "LOGISTIC_REGRESSION_MAX_ITER",
     ),
-    "svm": ("SVM_C", "SVM_KERNEL", "SVM_GAMMA"),
+    "svm": ("SVM_C", "SVM_KERNEL", "SVM_GAMMA", "SVM_DEGREE"),
     "stacked_ensemble": (
         "STACK_META_ESTIMATORS", "STACK_META_MAX_DEPTH",
         "STACK_META_LEARNING_RATE", "STACK_CV_FOLDS",
@@ -90,10 +90,20 @@ SHORT = {
     "SVM_C": "C",
     "SVM_KERNEL": "kernel",
     "SVM_GAMMA": "gamma",
+    "SVM_DEGREE": "degree",
     "STACK_META_ESTIMATORS": "meta_n_estimators",
     "STACK_META_MAX_DEPTH": "meta_max_depth",
     "STACK_META_LEARNING_RATE": "meta_learning_rate",
     "STACK_CV_FOLDS": "stack_cv_folds",
+}
+
+
+#: Fields the estimator reads only under another field's value. Listing one
+#: here keeps it out of a row where it changed nothing: libsvm ignores
+#: `degree` unless the kernel is polynomial, so printing it beside an RBF
+#: kernel would describe a setting that had no part in the fit.
+APPLIES_WHEN: dict[str, tuple[str, frozenset]] = {
+    "SVM_DEGREE": ("SVM_KERNEL", frozenset({"poly"})),
 }
 
 
@@ -110,6 +120,11 @@ def _settings(report: dict) -> tuple[str, str]:
     for field in MODEL_FIELDS.get(model, ()):
         if field not in config:
             continue
+        condition = APPLIES_WHEN.get(field)
+        if condition is not None:
+            other, values = condition
+            if config.get(other) not in values:
+                continue
         name = SHORT.get(field, field)
         resolved.append(f"{name}={config[field]}")
         if field in override:

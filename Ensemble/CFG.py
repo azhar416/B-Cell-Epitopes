@@ -388,14 +388,31 @@ def _tuning_candidates() -> dict[str, list[dict[str, object]]]:
         # eight as eight separate resumable runs and merges them under this
         # study's selection rule, so the as-published row can carry the full
         # search like every other row.
+        #
+        # Candidates 5 and 7 were a linear kernel (C=1 and C=0.1). On FS-4's
+        # 1024 standardised columns libsvm's linear kernel was measured at
+        # about 18x (C=1) and 2x (C=0.1) the time of the default on the same
+        # rows, which puts candidate 5 at roughly a day of compute, past any
+        # Kaggle session. They are now the polynomial kernel at degree 2 and
+        # at scikit-learn's default degree 3, which on the same rows cost
+        # about what the default RBF costs, so the grid still varies the
+        # kernel's shape rather than only its penalty. The simpler degree
+        # takes the lower index, so a tie resolves towards it.
+        #
+        # Note that "auto" is also 1/n_features and StandardScaler leaves the
+        # variance at 1, so after scaling gamma="auto" resolves to the same
+        # value as gamma="scale": candidates 4 and 6 fit the same models as 0
+        # and 2 on scaled features. They are kept because runs are already
+        # recorded at those settings, and because the grid is shared with
+        # feature sets that are not 1024 columns wide.
         "svm": [
             {"SVM_C": 0.1},
             {"SVM_C": 10.0},
             {"SVM_C": 100.0},
             {"SVM_GAMMA": "auto"},
-            {"SVM_KERNEL": "linear"},
+            {"SVM_KERNEL": "poly", "SVM_DEGREE": 2},
             {"SVM_C": 10.0, "SVM_GAMMA": "auto"},
-            {"SVM_C": 0.1, "SVM_KERNEL": "linear"},
+            {"SVM_KERNEL": "poly"},
         ],
         "hist_gradient_boosting": [
             {"HGB_MAX_LEAF_NODES": 15},
@@ -492,6 +509,10 @@ class CFG:
     SVM_C: float = 1.0
     SVM_KERNEL: str = "rbf"
     SVM_GAMMA: str | float = "scale"
+    #: Only read when SVM_KERNEL is "poly"; libsvm ignores it otherwise. The
+    #: default is scikit-learn's own, so a report written before this field
+    #: existed was produced at this value.
+    SVM_DEGREE: int = 3
 
     TUNING_CANDIDATES: dict[str, list[dict[str, object]]] = field(
         default_factory=_tuning_candidates
@@ -546,6 +567,8 @@ class CFG:
             raise ValueError("the stack's level-0 sizes must be positive.")
         if self.SVM_C <= 0:
             raise ValueError("SVM_C must be positive.")
+        if self.SVM_DEGREE < 1:
+            raise ValueError("SVM_DEGREE must be at least 1.")
         if self.SVM_KERNEL not in {"rbf", "linear", "poly", "sigmoid"}:
             raise ValueError(
                 "SVM_KERNEL must be 'rbf', 'linear', 'poly' or 'sigmoid'."

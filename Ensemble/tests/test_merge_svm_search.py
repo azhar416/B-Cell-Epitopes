@@ -25,6 +25,7 @@ from Ensemble.CFG import CFG
 from Ensemble.dataset import make_folds
 from Ensemble.hyperparameter_table import build as build_hyperparameters
 from Ensemble.merge_svm_search import (
+    MODEL_FIELDS,
     candidate_name,
     candidates,
     find_candidates,
@@ -124,14 +125,16 @@ class MergeSvmSearch(unittest.TestCase):
         self.assertEqual(len(self.overrides), 8)
         self.assertIsNone(self.overrides[0])
         self.assertEqual(candidate_name(None), "defaults")
+        # The identifying fields, which are what a report is attributed by.
+        # Two candidates sharing all of them could not be told apart.
         resolved = {
-            (config.SVM_C, config.SVM_KERNEL, config.SVM_GAMMA)
+            tuple(getattr(config, field) for field in MODEL_FIELDS["svm"])
             for config in self.configs.values()
         }
         self.assertEqual(
             len(resolved), 8,
-            "two candidates resolve to the same estimator, so a report could "
-            "not be attributed to one of them",
+            "two candidates carry the same identifying settings, so a report "
+            "could not be attributed to one of them",
         )
 
     def test_selection_breaks_ties_towards_the_simpler_candidate(self):
@@ -396,6 +399,56 @@ class MergeSvmSearch(unittest.TestCase):
                     base=_base(), signature=None, verbose=False,
                 )
             self.assertIn("external", str(caught.exception))
+
+    def test_identifies_a_report_made_before_a_field_was_added(self):
+        """An absent field is read as the default it was fitted at."""
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self._run_candidate(2, directory / "old")
+            path = (directory / "old" / FEATURE_SET / _base().run_id
+                    / "internal_report.json")
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            # What a run recorded before SVM_DEGREE existed in CFG looks like.
+            self.assertIn("SVM_DEGREE", payload["config"])
+            del payload["config"]["SVM_DEGREE"]
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+            found, refused = find_candidates([directory], _base())
+            self.assertEqual(sorted(found), [2], refused)
+
+    def test_a_recorded_field_outside_the_grid_is_still_refused(self):
+        """Only absence falls back; a value that disagrees is another model."""
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            self._run_candidate(2, directory / "other")
+            path = (directory / "other" / FEATURE_SET / _base().run_id
+                    / "internal_report.json")
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["config"]["SVM_DEGREE"] = 9
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+            found, refused = find_candidates([directory], _base())
+            self.assertEqual(found, {})
+            self.assertEqual(len(refused), 1)
+            self.assertIn("SVM_DEGREE=9", refused[0][1])
+
+    def test_the_grid_varies_the_kernel_not_only_the_penalty(self):
+        """Candidates 5 and 7 are the polynomial kernel, at degree 2 and 3."""
+        kernels = {n: c.SVM_KERNEL for n, c in self.configs.items()}
+        self.assertEqual(kernels[5], "poly")
+        self.assertEqual(kernels[7], "poly")
+        self.assertEqual(self.configs[5].SVM_DEGREE, 2)
+        self.assertEqual(self.configs[7].SVM_DEGREE, 3)
+        self.assertNotIn(
+            "linear", set(kernels.values()),
+            "the linear kernel is about 18x the default's time on 1024 "
+            "standardised columns, past one Kaggle session",
+        )
+        # The simpler degree takes the lower index, so a tie resolves to it.
+        self.assertEqual(
+            select([{"complexity": 5, "mean": 0.6}, {"complexity": 7, "mean": 0.6}])
+            ["complexity"], 5,
+        )
 
     def test_identifies_candidates_by_their_resolved_settings(self):
         """The directory name is not what says which candidate a report is."""

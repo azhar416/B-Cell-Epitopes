@@ -58,7 +58,7 @@ DEFAULT_DESTINATION = Path(__file__).resolve().parent / "artifacts" / "FS4" / "a
 #: trusted for this: a downloaded Kaggle output can be nested or renamed, and
 #: the resolved hyperparameters cannot be.
 MODEL_FIELDS: dict[str, tuple[str, ...]] = {
-    "svm": ("SVM_C", "SVM_KERNEL", "SVM_GAMMA"),
+    "svm": ("SVM_C", "SVM_KERNEL", "SVM_GAMMA", "SVM_DEGREE"),
 }
 
 #: What has to agree before a report may stand for one point of the search. The
@@ -145,10 +145,24 @@ def identify(
                 f"{field} is {stored[field]!r}, the study uses "
                 f"{getattr(base, field)!r}"
             )
+    # A field the report does not record is read as the default it was fitted
+    # at: a run made before that field was added to CFG left the estimator's
+    # own default in place, so that is what produced it. Only absence is read
+    # this way -- a recorded value that disagrees is a different candidate,
+    # whatever it says.
+    fallback = CFG(DATASET_NAME=base.DATASET_NAME, FEATURE_SET=base.FEATURE_SET,
+                   MODEL_TYPE=base.MODEL_TYPE)
+    resolved = {
+        field: stored[field] if field in stored else getattr(fallback, field)
+        for field in fields
+    }
     for number, config in configs.items():
-        if all(stored.get(f) == getattr(config, f) for f in fields):
+        if all(resolved[f] == getattr(config, f) for f in fields):
             return number, ""
-    settings = ", ".join(f"{f}={stored.get(f)!r}" for f in fields)
+    settings = ", ".join(
+        f"{f}={resolved[f]!r}" + ("" if f in stored else " (not recorded)")
+        for f in fields
+    )
     return None, f"no candidate of the grid has {settings}"
 
 
